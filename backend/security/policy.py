@@ -19,7 +19,7 @@ MAX_BATCH_ACTIONS = 50
 MEMORY_OPS = ('remember', 'forget')
 # Project-scoped operations that need no per-file depth rule. git_init/create_project are Tier 1 (new things in
 # a project); git add/commit are Tier 2 (changes inside a project repo).
-PROJECT_OPS = {'create_project': 1, 'git_init': 1, 'git_add': 2, 'git_commit': 2}
+PROJECT_OPS = {'create_project': 1, 'git_init': 1, 'git_add': 2, 'git_commit': 2, 'install': 2}
 
 # ---- sensitive content -----------------------------------------------------------------------
 
@@ -120,7 +120,7 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
     op = prepared.op
     if op in MEMORY_OPS:
         bump(3, "changes long-term memory")  # memory writes are always Safe mode: one approval each
-    elif op in ("delete", "move", "rename"):
+    elif op in ("delete", "move", "rename", "merge"):
         bump(3, f"{op} of existing data")
     elif op not in ("create_folder", "create_file", "modify_file", *PROJECT_OPS):
         bump(3, "unrecognised operation")
@@ -173,3 +173,66 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
 
     mode = "batch" if tier < 3 and project is not None else "safe"
     return Classification(tier=tier, mode=mode, project=project, reasons=reasons)
+
+
+# ---- Project Builder: whitelist of check commands (v1.4, R1.4.4) -----------------------------------------------
+# Agents may only run the checks listed in the approved plan, and every listed check must match one of these exact
+# forms. Anything else (shell syntax, other programs, other npm scripts, absolute paths, '..', options we did not
+# list) is refused. The command is parsed into tokens by code and never passed to a shell.
+
+class CheckRejected(ValueError):
+    """A check command is not on the whitelist."""
+
+
+_SHELL_CHARS = set(";&|<>`$\n\r(){}*?[]!\\\"'~#%^")
+_TOKEN_OK = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./=-]*$")
+_PYTEST_OPTIONS = {"-q", "-x", "-v", "-vv"}
+_MAXFAIL = re.compile(r"^--maxfail=\d{1,3}$")
+
+
+def _safe_relative(token: str) -> bool:
+    if not _TOKEN_OK.match(token) or token.startswith("/") or ":" in token:
+        return False
+    return ".." not in token.split("/") and not token.startswith("-")
+
+
+def parse_check_command(command: str) -> list[str]:
+    """Validate a plan check command and return its tokens, e.g. ["pytest", "-q"]. Raises CheckRejected.
+
+    Allowed forms:
+      pytest [-q|-x|-v|-vv|--maxfail=N] [relative/path ...]
+      python -m py_compile relative/file.py [more.py ...]
+      npm test
+      npm run build
+    """
+    if not isinstance(command, str) or not command.strip():
+        raise CheckRejected("Empty check command.")
+    if len(command) > 200 or any(c in _SHELL_CHARS for c in command):
+        raise CheckRejected(f"'{command[:60]}' is not an allowed check command (no shell syntax).")
+    toks = command.split()
+    head = toks[0]
+    if head == "pytest":
+        for t in toks[1:]:
+            if t in _PYTEST_OPTIONS or _MAXFAIL.match(t):
+                continue
+            if not _safe_relative(t):
+                raise CheckRejected(f"pytest argument '{t}' is not allowed (only -q -x -v -vv --maxfail=N and relative paths).")
+        return toks
+    if toks[:3] == ["python", "-m", "py_compile"]:
+        files = toks[3:]
+        if not files or not all(_safe_relative(f) and f.endswith(".py") for f in files):
+            raise CheckRejected("py_compile needs one or more relative .py files.")
+        return toks
+    if toks in (["npm", "test"], ["npm", "run", "build"]):
+        return toks
+    raise CheckRejected(
+        f"'{command}' is not on the check whitelist. Allowed: pytest, python -m py_compile <files>, npm test, "
+        "npm run build.")
+
+
+def is_check_allowed(command: str) -> bool:
+    try:
+        parse_check_command(command)
+        return True
+    except CheckRejected:
+        return False

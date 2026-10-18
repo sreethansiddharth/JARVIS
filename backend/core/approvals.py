@@ -32,13 +32,15 @@ def _short(args: dict) -> dict:
 
 class ApprovalService:
     def __init__(self, db_path: Path, registry: ToolRegistry, ctx: ToolContext, protected_roots: Iterable[Path] = (),
-                 ttl_hours: float = DEFAULT_TTL_HOURS) -> None:
+                 ttl_hours: float = DEFAULT_TTL_HOURS, projects=None, auto_daily_cap: int = 200) -> None:
         self.db_path = db_path
         self.registry = registry
         self.ctx = ctx
         self.logger = ctx.logger
         self.protected_roots = [Path(p) for p in protected_roots]
         self.ttl = timedelta(hours=ttl_hours)
+        self.projects = projects  # ProjectStore (Project Builder), or None
+        self.auto_daily_cap = auto_daily_cap
 
     # ---- sensitive folders ----
     def sensitive_folders(self) -> list[Path]:
@@ -46,8 +48,9 @@ class ApprovalService:
             return [Path(r["path"]) for r in conn.execute("SELECT path FROM sensitive_folders")]
 
     # ---- proposing ----
-    def propose(self, name: str, args: Any) -> dict:
-        """Called by the agent for write/dangerous tools. Never executes. Returns the result the model sees."""
+    def propose(self, name: str, args: Any, project_id: str | None = None, agent_id: str | None = None) -> dict:
+        """Called by the agent for write/dangerous tools. Never executes - except Tier 1 file/folder CREATION inside a
+        project that has opted in to auto-approval (see _auto_ok). Returns the result the model sees."""
         tool, clean, prepared, err = self.registry.prepare(name, args, self.ctx)
         if err:
             return err
@@ -55,19 +58,72 @@ class ApprovalService:
         tier, mode = cls.tier, cls.mode
         if tool.risk == "dangerous":  # dangerous actions are always Tier 3 / Safe mode
             tier, mode = 3, "safe"
+        if prepared.op == "install":  # installs reach the network: always Safe mode
+            mode = "safe"
+        proj = self.projects.get(project_id) if (project_id and self.projects) else None
+        auto = False
+        if proj:
+            if proj["speed"] == "careful":  # careful: every action is approved on its own
+                mode = "safe"
+            auto = self._auto_ok(proj, prepared, tier)
         action_id = uuid.uuid4().hex
         with connect(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO pending_actions (id, created_at, tool, arguments, summary, tier, mode, status, paths,"
-                " preview, project, risk) VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?)",
+                " preview, project, risk, project_id, agent_id, auto) VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)",
                 (action_id, _now().isoformat(), name, json.dumps(clean), prepared.summary, tier, mode,
-                 json.dumps(prepared.paths), prepared.preview, cls.project, tool.risk),
+                 json.dumps(prepared.paths), prepared.preview, cls.project, tool.risk, project_id, agent_id, int(auto)),
             )
         self.logger.log("action_proposed", prepared.summary, id=action_id, tool=name, tier=tier, mode=mode,
-                        risk=tool.risk, paths=prepared.paths, tier_reasons=cls.reasons, args=_short(clean))
+                        risk=tool.risk, paths=prepared.paths, tier_reasons=cls.reasons, args=_short(clean),
+                        project_id=project_id, agent_id=agent_id)
+        if auto:
+            rec = self._execute(action_id, auto=True)
+            return {"ok": True, "status": rec["status"], "action_id": action_id, "summary": prepared.summary,
+                    "tier": tier, "mode": mode, "auto_approved": True, "result": rec["result"]}
         return {"ok": True, "status": "awaiting_approval", "action_id": action_id, "summary": prepared.summary,
                 "tier": tier, "mode": mode,
                 "note": "NOTHING has changed yet. The user must approve this in the dashboard first."}
+
+    # ---- auto-approval (Tier 1 only, opt-in per project) ----
+    def auto_paused_everywhere(self) -> bool:
+        return bool(self.projects and self.projects.get_setting("auto_approve_paused_all") == "1")
+
+    def auto_count_today(self, project_id: str) -> int:
+        start = _now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with connect(self.db_path) as conn:
+            return conn.execute("SELECT COUNT(*) FROM pending_actions WHERE project_id = ? AND auto = 1 AND created_at >= ?",
+                                (project_id, start)).fetchone()[0]
+
+    def _auto_ok(self, proj: dict, prepared, tier: int) -> bool:
+        """Auto-approval applies ONLY to: a project that turned it on, not paused, Tier 1 (so never a sensitive folder
+        or sensitive content), creating a NEW file or folder, entirely inside the project folder, under the daily cap.
+        Never modifications, deletes, moves, installs, git operations, or anything outside the project folder."""
+        if not proj["auto_approve"] or proj["auto_paused"] or self.auto_paused_everywhere():
+            return False
+        if tier != 1 or prepared.op not in ("create_file", "create_folder") or not proj.get("root"):
+            return False
+        root = Path(proj["root"]).resolve()
+        if not prepared.paths or not all(Path(x).resolve() == root or root in Path(x).resolve().parents for x in prepared.paths):
+            return False
+        if self.auto_count_today(proj["id"]) >= self.auto_daily_cap:
+            self.logger.log("auto_approve_cap", "Daily auto-approval cap reached; back to normal approvals",
+                            project_id=proj["id"], cap=self.auto_daily_cap)
+            return False
+        return True
+
+    def cancel_project_actions(self, project_id: str) -> int:
+        """Reject every still-pending action of a project (used when the build is cancelled)."""
+        with connect(self.db_path) as conn:
+            rows = conn.execute("SELECT id, tool, summary, tier, mode FROM pending_actions WHERE project_id = ? AND status='pending'",
+                                (project_id,)).fetchall()
+            for r in rows:
+                conn.execute("UPDATE pending_actions SET status='rejected', decided_at=?, result=? WHERE id=? AND status='pending'",
+                             (_now().isoformat(), json.dumps({"ok": False, "error": "Build cancelled."}), r["id"]))
+        for r in rows:
+            self.logger.log("action_rejected", f"Cancelled with the build: {r['summary']}", id=r["id"], tool=r["tool"],
+                            tier=r["tier"], mode=r["mode"], project_id=project_id)
+        return len(rows)
 
     # ---- reading ----
     def _public(self, row) -> dict:
@@ -82,7 +138,16 @@ class ApprovalService:
             "project": row["project"], "status": row["status"],
             "result": json.loads(row["result"]) if row["result"] else None,
             "requires_confirmation": dangerous, "confirm_target": Path(paths[0]).name if dangerous and paths else None,
+            "project_id": row["project_id"], "agent_id": row["agent_id"], "auto_approved": bool(row["auto"]),
+            "agent_label": self._agent_label(row["agent_id"]),
         }
+
+    def _agent_label(self, agent_id: str | None) -> str | None:
+        if not agent_id:
+            return None
+        with connect(self.db_path) as conn:
+            r = conn.execute("SELECT name FROM project_agents WHERE id = ?", (agent_id,)).fetchone()
+        return r["name"] if r else None
 
     def expire_stale(self) -> int:
         cutoff = (_now() - self.ttl).isoformat()
@@ -147,14 +212,20 @@ class ApprovalService:
                 self.logger.log("approval_refused", "Delete confirmation name did not match", id=action_id,
                                 tool=row["tool"], tier=row["tier"], mode=row["mode"])
                 raise ApprovalError("To approve a delete you must type the exact name of the target.", 400)
-        # Claim atomically so a double click / retry can never execute twice.
+        return self._execute(action_id)
+
+    def _execute(self, action_id: str, auto: bool = False) -> dict:
+        """Claim a pending action atomically (so it can never run twice), then run its STORED arguments."""
+        row = self._row(action_id)
+        tag = {"tag": "auto-approved"} if auto else {}
+        prefix = "Auto-approved: " if auto else "Approved: "
         with connect(self.db_path) as conn:
             cur = conn.execute("UPDATE pending_actions SET status='approved', decided_at=? WHERE id=? AND status='pending'",
                                (_now().isoformat(), action_id))
         if cur.rowcount != 1:
             raise ApprovalError("Action is no longer pending.", 409)
-        self.logger.log("action_approved", f"Approved: {row['summary']}", id=action_id, tool=row["tool"],
-                        tier=row["tier"], mode=row["mode"])
+        self.logger.log("action_approved", f"{prefix}{row['summary']}", id=action_id, tool=row["tool"],
+                        tier=row["tier"], mode=row["mode"], project_id=row["project_id"], **tag)
 
         try:  # execute the STORED arguments, re-validated against the sandbox right now
             result = self.registry.run_approved(row["tool"], json.loads(row["arguments"]),
@@ -166,7 +237,8 @@ class ApprovalService:
             conn.execute("UPDATE pending_actions SET status=?, result=? WHERE id=?",
                          (status, json.dumps(result, default=str), action_id))
         self.logger.log(f"action_{status}", f"{status.capitalize()}: {row['summary']}", id=action_id, tool=row["tool"],
-                        tier=row["tier"], mode=row["mode"], ok=bool(result.get("ok")), error=result.get("error"))
+                        tier=row["tier"], mode=row["mode"], ok=bool(result.get("ok")), error=result.get("error"),
+                        project_id=row["project_id"], **tag)
         return self.get(action_id)
 
     def approve_batch(self, ids: list[str]) -> list[dict]:

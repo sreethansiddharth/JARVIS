@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.8.0"
+VERSION = "1.4.0"
 
 
 class ConfigError(Exception):
@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     jarvis_port: int = 5000
     jarvis_wake_word: bool = False  # optional local "Hey Jarvis" detection (needs extra packages); OFF by default
     jarvis_wake_threshold: float = 0.6
+    # --- v1.4 Project Builder ---
+    jarvis_project_call_budget: int = 300  # max model calls per project (planner + agents); pauses when used up
+    jarvis_auto_approve_daily_cap: int = 200  # max auto-approved Tier 1 actions per project per day
+    jarvis_agent_max_tool_calls: int = 40  # tool calls one sub-agent may make
+    jarvis_check_timeout_seconds: int = 180  # a single check command may run this long
+    # Optional per-role model routing. Empty = use GEMINI_MODEL. Routing to an external coding tool is not implemented.
+    jarvis_model_planner: str = ""
+    jarvis_model_builder: str = ""
+    jarvis_model_integration: str = ""
+    jarvis_external_coding_tool: str = ""
     jarvis_allowed_origins: str = ""  # comma-separated extra dashboard origins, e.g. https://pc.tail1234.ts.net
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")

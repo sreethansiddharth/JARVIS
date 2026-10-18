@@ -1,4 +1,4 @@
-# JARVIS
+    # JARVIS
 
 Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.9 (Auto-start on Windows)** - starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
 
@@ -195,6 +195,27 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - `backend/api/security.py` - login lockout, client IP, security headers/CSP, WebSocket origin check; `backend/run.py` - entry point that honours `JARVIS_HOST`
 - `backend/scripts/make_token.py` - token generator
 
+## Project Builder (v1.4)
+
+Describe a project and JARVIS plans it, builds it version by version with one sub-agent per version, integrates the pieces, and writes a report. **Needs the Gemini key and model in `.env`** (tests use scripted models). Open it with the **Projects** button.
+
+1. **Plan.** A planner agent turns your description into a *Project Plan*: versions (name, folder, scope, deliverables, `depends_on`, checks, acceptance criteria, optional web `render` entry) plus integration checks. Code validates it (safe folder names, no dependency cycles, every check on the whitelist). You can rename, remove, reorder and edit scope before anything exists on disk.
+2. **Approve the plan.** This is the one batch approval: it creates `<workspace>/<name>/` with `PLAN.json`, `.gitignore`, a git repo (`main`) and the first commit. Before this, **nothing** is written.
+3. **Build.** Version agents run one after another in dependency order. An agent may *write* only inside its own folder and *read* only its own folder, the folders of versions it depends on, and `PLAN.json`; anything else is blocked by code and logged (`scope_violation`). Agents never write files themselves - they propose, you approve (standard speed batches the proposals of one turn; careful speed asks for every action on its own).
+4. **Checks and fixing.** After writing, the agent runs the version's checks. A failing check gets at most **3 fix attempts**, then the agent stops and the build reports what failed (the files stay).
+5. **Git.** After a version's checks pass, one approval creates the branch `version/<folder>` and commits that folder. After every version, the integration agent checks the interfaces, runs the full suite, writes `INTEGRATION_REPORT.md` and `PROJECT_REPORT.md`, commits them on `integration/final`, and then each branch is merged into `main` with **its own Safe-mode approval**. Nothing is ever pushed (there is no remote, and `push` is not a command JARVIS can run).
+6. **Controls.** Pause (takes effect at the next step), Resume, Cancel (keeps every file, lists what was created, rejects pending actions), a model-call **budget** (default 300; the build pauses when it is used up and *Continue* adds calls), and a restart pauses a running build until you press Resume.
+
+**Check whitelist (`security/policy.py::parse_check_command`).** Only `pytest [-q|-x|-v|-vv|--maxfail=N] [relative paths]`, `python -m py_compile <relative .py files>`, `npm test` and `npm run build`. No shell characters, no other programs, no absolute paths or `..`. A plan containing anything else is rejected at planning, at editing and again at approval. Checks run with `shell=False`, in the version's folder, a 180 s timeout, and a sanitized environment (no JARVIS or Gemini variables).
+
+**Installs.** `project_install` (internal tool): pip into the project's own `.venv` with `--only-binary=:all:`, or `npm install --save-exact --ignore-scripts`. Exact versions only (no ranges, `latest`, URLs or git refs). Tier 2 but always Safe mode (it reaches the network), one package per approval.
+
+**Auto-approval (off by default).** Per project, turned on with an explicit confirmation. It approves only *creating a new file or folder inside that project* when the action is Tier 1 (so never a sensitive folder or content), never modifications, deletes, moves, installs, git commits, merges or anything outside the project folder. Each one is logged as `auto-approved` (filter in the Activity tab), capped at 200 per day per project (`JARVIS_AUTO_APPROVE_DAILY_CAP`). **Pause auto-approval** is on the project page and in a banner on the Approvals tab (pauses it for all projects immediately).
+
+**Model routing.** `JARVIS_MODEL_PLANNER`, `JARVIS_MODEL_BUILDER`, `JARVIS_MODEL_INTEGRATION` choose a Gemini model per role (empty = `GEMINI_MODEL`). `JARVIS_EXTERNAL_CODING_TOOL` is reserved and **not implemented**.
+
+API: `POST /api/projects`, `GET /api/projects[/{id}]`, `POST /api/projects/{id}/plan|approve-plan|pause|resume|cancel|continue|auto-approve|auto-approve/pause`, `POST /api/projects/auto-approve/pause-all`, `GET /api/projects/{id}/logs|files|screenshots/{name}`. Rendered web versions are screenshotted with headless Edge/Chrome if one is installed (skipped, and noted in the report, otherwise).
+
 ## Decisions
 
 - **Sandbox is stricter than required:** any `..` component is rejected even if it would stay inside the workspace.
@@ -233,3 +254,4 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Auto-start decisions (v0.9):** the task runs `powershell.exe -WindowStyle Hidden` around the `.bat` so no console window appears and the exit code is passed through. `-TaskName` exists so tests can use a throwaway task; the default stays `JARVIS`. The launcher uses `pythonw` (no console) and `call`s it so it waits and sees the exit code. Launcher events go to `launcher.log` because the running server holds `server.log` open (a second launcher run could not write to it - found by the integration test).
 - **Crash restart lives in the launcher,** not in Task Scheduler: an experiment with throwaway tasks showed Task Scheduler's "restart on failure" does not fire when the action exits non-zero (exit codes 1 and -1, one run each over 150 s).
 - **Not verified:** an actual Windows log-off/reboot (the sandbox cannot do that here). Verified instead: the task is registered with an At-log-on trigger for your user, starting the registered task brings the server up, and the other behaviours above.
+- **Project Builder decisions (v1.4):** (a) Plan approval is the single batch approval and is executed by the builder itself (creating the folder, `PLAN.json`, `.gitignore`, `git init`, first commit) and logged as `project_plan_approved`; every later write, commit, merge and install goes through the normal approval gate with code-assigned tiers. (b) Installs are Tier 2 but forced into Safe mode because they use the network. (c) Merges are Tier 3 (Safe, one at a time) as a stricter reading of "ask before git". (d) One chain of branches: each `version/<folder>` branches from the previous one so later versions can see earlier files, `integration/final` follows, and each is merged into `main` separately. (e) Checks execute model-written code on your machine *after* you approved the files; they are not sandboxed beyond the whitelist, the working folder, the timeout and a stripped environment, so review the files you approve. (f) Agents run sequentially (simpler to reason about and to keep within the budget). (g) After a restart a running build stays paused until you press Resume; a half-finished version is restarted from its existing files. (h) Not built: routing to an external coding tool, optional `.docx` export of the project report.

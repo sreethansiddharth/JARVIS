@@ -45,6 +45,78 @@ export interface Approval {
   result: { ok?: boolean; error?: string } | null;
   requires_confirmation: boolean;
   confirm_target: string | null;
+  project_id?: string | null;
+  agent_id?: string | null;
+  agent_label?: string | null;
+  auto_approved?: boolean;
+}
+export interface PlanVersion {
+  id?: string;
+  name: string;
+  folder: string;
+  scope: string;
+  deliverables: string[];
+  depends_on: string[];
+  checks: string[];
+  acceptance: string[];
+  render?: { entry: string } | null;
+}
+export interface Plan {
+  name: string;
+  summary?: string;
+  versions: PlanVersion[];
+  integration_checks: string[];
+}
+export interface CheckResult {
+  command: string;
+  ok: boolean;
+  exit_code: number | null;
+  output?: string;
+  skipped?: boolean;
+}
+export interface ProjectAgent {
+  id: string;
+  kind: "version" | "integration";
+  version_id: string | null;
+  name: string;
+  position: number;
+  status: "planned" | "building" | "checking" | "fixing" | "done" | "failed" | "cancelled";
+  tool_calls: number;
+  fix_attempts: number;
+  checks: CheckResult[];
+  error: string | null;
+}
+export interface ProjectFile {
+  path: string;
+  action: "created" | "modified";
+}
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  status: "planning" | "plan_review" | "building" | "integrating" | "done" | "failed" | "cancelled";
+  speed: "careful" | "standard";
+  auto_approve: boolean;
+  auto_paused: boolean;
+  auto_paused_everywhere: boolean;
+  auto_count_today: number;
+  paused: boolean;
+  waiting: "budget" | "approval" | "paused" | null;
+  call_budget: number;
+  calls_used: number;
+  root: string | null;
+  error: string | null;
+  plan: Plan | null;
+  agents?: ProjectAgent[];
+  files?: ProjectFile[];
+  screenshots?: string[];
+}
+export interface ProjectLog {
+  id: number;
+  agent_id: string | null;
+  ts: string;
+  level: string;
+  message: string;
 }
 export interface ActivityEntry {
   ts: string;
@@ -174,6 +246,33 @@ export const api = {
   sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
   addSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "POST", body: JSON.stringify({ path }) }),
+  projects: () => request<{ projects: Project[]; auto_paused_everywhere: boolean }>("/api/projects"),
+  project: (id: string) => request<{ project: Project }>(`/api/projects/${id}`),
+  createProject: (body: { description: string; name?: string; speed: string; call_budget?: number }) =>
+    request<{ project: Project }>("/api/projects", { method: "POST", body: JSON.stringify(body) }),
+  savePlan: (id: string, plan: Plan) =>
+    request<{ project: Project }>(`/api/projects/${id}/plan`, { method: "POST", body: JSON.stringify({ plan }) }),
+  projectAction: (id: string, action: "approve-plan" | "pause" | "resume" | "cancel") =>
+    request<{ project: Project }>(`/api/projects/${id}/${action}`, { method: "POST" }),
+  continueProject: (id: string, add_calls: number) =>
+    request<{ project: Project }>(`/api/projects/${id}/continue`, { method: "POST", body: JSON.stringify({ add_calls }) }),
+  setAutoApprove: (id: string, enabled: boolean, confirm = false) =>
+    request<{ project: Project }>(`/api/projects/${id}/auto-approve`, {
+      method: "POST",
+      body: JSON.stringify({ enabled, confirm }),
+    }),
+  pauseAutoApprove: (id: string, paused: boolean) =>
+    request<{ project: Project }>(`/api/projects/${id}/auto-approve/pause`, {
+      method: "POST",
+      body: JSON.stringify({ paused }),
+    }),
+  pauseAllAuto: (paused: boolean) =>
+    request<{ auto_paused_everywhere: boolean }>("/api/projects/auto-approve/pause-all", {
+      method: "POST",
+      body: JSON.stringify({ paused }),
+    }),
+  projectLogs: (id: string, agentId?: string) =>
+    request<{ logs: ProjectLog[] }>(`/api/projects/${id}/logs${agentId ? `?agent_id=${agentId}` : ""}`),
   removeSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "DELETE", body: JSON.stringify({ path }) }),
 };

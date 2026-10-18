@@ -66,6 +66,30 @@ class FakeSTT:
         return "hello from voice"
 
 
+class ProjectDemo:
+    """Scripted planner / builder / integration agents for the Project Builder flow."""
+
+    PLAN = {"name": "webdemo", "summary": "A tiny demo", "integration_checks": [], "versions": [{
+        "name": "Core", "folder": "v1-core", "scope": "A tiny module", "deliverables": ["mod.py"], "depends_on": [],
+        "checks": ["python -m py_compile mod.py"], "acceptance": ["It compiles"]}]}
+
+    def generate(self, messages, tools, system):
+        if "PLANNING agent" in system:
+            return LLMResponse(calls=[ToolCall("submit_plan", self.PLAN)])
+        done_tools = [m["name"] for m in messages if m["role"] == "tool"]
+        if "AGENT: integration" in system:
+            if "run_checks" not in done_tools:
+                return LLMResponse(calls=[ToolCall("run_checks", {})])
+            if "submit_report" not in done_tools:
+                return LLMResponse(calls=[ToolCall("submit_report", {"how_to_run": "python v1-core/mod.py"})])
+            return LLMResponse(text="done")
+        if "write_file" not in done_tools:
+            return LLMResponse(calls=[ToolCall("write_file", {"path": "v1-core/mod.py", "content": "VALUE = 1\n"})])
+        if "run_checks" not in done_tools:
+            return LLMResponse(calls=[ToolCall("run_checks", {})])
+        return LLMResponse(text="done")
+
+
 settings = Settings(
     _env_file=None,
     jarvis_token_hash=hash_token(TOKEN),
@@ -76,5 +100,5 @@ settings = Settings(
     gemini_api_key="x" * 20,
     gemini_model="demo",
 )
-app = create_app(settings, llm=Demo(), transcriber=FakeSTT())
+app = create_app(settings, llm=Demo(), transcriber=FakeSTT(), project_llms={"builder": ProjectDemo()})
 uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

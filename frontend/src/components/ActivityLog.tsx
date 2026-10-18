@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { ActivityEntry } from "../lib/api";
 
-export type Filter = "all" | "proposed" | "approved" | "rejected" | "executed" | "failed";
-export const FILTERS: Filter[] = ["all", "proposed", "approved", "rejected", "executed", "failed"];
+export type Filter = "all" | "proposed" | "approved" | "rejected" | "executed" | "failed" | "auto-approved";
+export const FILTERS: Filter[] = ["all", "proposed", "approved", "rejected", "executed", "failed", "auto-approved"];
 
-const TYPE_FOR: Record<Exclude<Filter, "all">, string> = {
+const TYPE_FOR: Record<Exclude<Filter, "all" | "auto-approved">, string> = {
   proposed: "action_proposed",
   approved: "action_approved",
   rejected: "action_rejected",
@@ -13,7 +13,9 @@ const TYPE_FOR: Record<Exclude<Filter, "all">, string> = {
 };
 
 export function filterEntries(entries: ActivityEntry[], filter: Filter): ActivityEntry[] {
-  return filter === "all" ? entries : entries.filter((e) => e.type === TYPE_FOR[filter]);
+  if (filter === "all") return entries;
+  if (filter === "auto-approved") return entries.filter((e) => e.data?.tag === "auto-approved");
+  return entries.filter((e) => e.type === TYPE_FOR[filter]);
 }
 
 const COLOR: Record<string, string> = {

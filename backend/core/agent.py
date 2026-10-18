@@ -121,7 +121,7 @@ class Agent:
         messages.append({"role": "user", "text": user_message})
 
         tool_schemas = [{"name": t.name, "description": t.description, "parameters": t.parameters}
-                        for t in self.registry.all()]
+                        for t in self.registry.all() if not t.internal]
         done: list[dict] = []
         n_calls = 0
         system = self._system_prompt()

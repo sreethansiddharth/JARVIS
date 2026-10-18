@@ -39,6 +39,62 @@ CREATE TABLE IF NOT EXISTS memories (
     active INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(active, id);
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL,
+    speed TEXT NOT NULL DEFAULT 'standard',
+    auto_approve INTEGER NOT NULL DEFAULT 0,
+    auto_paused INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0,
+    waiting TEXT,
+    call_budget INTEGER NOT NULL,
+    calls_used INTEGER NOT NULL DEFAULT 0,
+    plan TEXT,
+    root TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_agents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    version_id TEXT,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'planned',
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    fix_attempts INTEGER NOT NULL DEFAULT 0,
+    checks TEXT,
+    error TEXT,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agents_project ON project_agents(project_id, position);
+CREATE TABLE IF NOT EXISTS agent_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    agent_id TEXT,
+    ts TEXT NOT NULL,
+    level TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_logs ON agent_logs(project_id, agent_id, id);
+CREATE TABLE IF NOT EXISTS project_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    agent_id TEXT,
+    path TEXT NOT NULL,
+    action TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_files ON project_files(project_id, id);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -60,7 +116,8 @@ def connect(db_path: Path):
 
 
 # Columns added after v0.1; applied with ALTER TABLE so existing databases upgrade in place.
-_PENDING_EXTRA_COLUMNS = {"paths": "TEXT", "preview": "TEXT", "project": "TEXT", "risk": "TEXT", "decided_at": "TEXT"}
+_PENDING_EXTRA_COLUMNS = {"paths": "TEXT", "preview": "TEXT", "project": "TEXT", "risk": "TEXT", "decided_at": "TEXT",
+                          "project_id": "TEXT", "agent_id": "TEXT", "auto": "INTEGER DEFAULT 0"}
 
 
 def init_db(db_path: Path) -> None:

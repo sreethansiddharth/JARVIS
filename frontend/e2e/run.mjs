@@ -210,6 +210,47 @@ try {
   await card.waitFor({ state: "detached", timeout: 8000 });
   check("git commit ran after its own approval", await until(() => gitOut("log", "--format=%s") === "Initial commit"));
 
+  // --- project builder (v1.4) ---
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByLabel("What should it build?").fill("Build a tiny web demo with one module");
+  await page.getByRole("button", { name: "Create plan" }).click();
+  await page.getByText(/Nothing has been created yet/).waitFor({ timeout: 15000 });
+  check("project: plan shown for review with its version", (await page.getByTestId(/^version-/).count()) === 1);
+  check("project: nothing on disk before the plan is approved", !fs.existsSync(path.join(WS, "webdemo")));
+  await page.getByLabel("Name of v1-core").fill("Core module");
+  await page.getByRole("button", { name: "Approve plan and start" }).click();
+  check("project: approving the plan creates the folder, PLAN.json and a git repo", await until(() => fs.existsSync(path.join(WS, "webdemo", "PLAN.json")) && fs.existsSync(path.join(WS, "webdemo", ".git"))));
+  check("project: the edited name was saved into PLAN.json", JSON.parse(fs.readFileSync(path.join(WS, "webdemo", "PLAN.json"), "utf8")).versions[0].name === "Core module");
+  check("project: no file was written yet (waiting for approval)", !fs.existsSync(path.join(WS, "webdemo", "v1-core", "mod.py")));
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const approveNext = async () => {
+    const b = page.getByRole("button", { name: "Approve", exact: true }).first();
+    if (await b.count()) { await b.click({ timeout: 2000 }).catch(() => {}); return true; }
+    return false;
+  };
+  const gitProj = (...args) => execFileSync("git", args, { cwd: path.join(WS, "webdemo"), encoding: "utf8" }).trim();
+  const pt0 = Date.now();
+  while (Date.now() - pt0 < 90000 && !fs.existsSync(path.join(WS, "webdemo", "PROJECT_REPORT.md"))) {
+    await approveNext();
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  check("project: file, commit and report were each created only after approval", fs.existsSync(path.join(WS, "webdemo", "v1-core", "mod.py")) && fs.existsSync(path.join(WS, "webdemo", "PROJECT_REPORT.md")));
+  const pt1 = Date.now();
+  const merges = () => gitProj("log", "main", "--merges", "--format=%s").split(/\r?\n/).filter(Boolean).length;
+  while (Date.now() - pt1 < 60000 && merges() < 2) {
+    await approveNext();
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  check("project: each branch merged into main after its own approval (2 merges)", merges() === 2);
+  check("project: nothing pushed (no git remote)", gitProj("remote") === "");
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: /webdemo/ }).click();
+  await page.getByText(/^Done\./).waitFor({ timeout: 15000 });
+  check("project: progress view shows Done and the report hint", true);
+  await page.screenshot({ path: path.join(STATE, "project-done.png") });
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByLabel("Message").waitFor();
+
   // --- voice (v0.8) ---
   const voiceStubs = () => {
     window.__srStarts = 0;

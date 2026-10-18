@@ -35,7 +35,8 @@ def _decide(request: Request, fn, *args):
 def _tell_model(request: Request, records: list[dict]) -> dict:
     """Report the decision to the model; broadcast its reply. Returns the fields added to the HTTP response."""
     agent = request.app.state.agent
-    reply = agent.notify_decision(records) if agent else None
+    records = [r for r in records if not r.get("project_id")]  # Project Builder agents wait for these themselves
+    reply = agent.notify_decision(records) if (agent and records) else None
     if not reply:
         return {"assistant_reply": None, "assistant_reply_id": None}
     reply_id = uuid.uuid4().hex

@@ -14,6 +14,9 @@ interface Props {
   onApprove: (id: string, confirmName?: string) => void;
   onReject: (id: string) => void;
   onApproveBatch: (ids: string[]) => void;
+  /** True while at least one project has auto-approval running: show the always-visible Pause button. */
+  autoActive?: boolean;
+  onPauseAuto?: () => void;
 }
 
 const TIER_STYLE: Record<number, string> = {
@@ -31,6 +34,7 @@ function Card({ a, busy, onApprove, onReject }: { a: Approval; busy: boolean } &
         <span className={`rounded-full border px-2 py-0.5 font-semibold ${TIER_STYLE[a.tier]}`}>Tier {a.tier}</span>
         <span className="rounded-full border border-line px-2 py-0.5 text-muted">{a.mode === "safe" ? "Safe mode" : "Batch mode"}</span>
         <span className="font-mono text-muted">{a.tool}</span>
+        {a.agent_label && <span className="rounded-full border border-accent/40 px-2 py-0.5 text-accent">Agent: {a.agent_label}</span>}
       </div>
       <p className="break-words text-sm leading-relaxed">{a.summary}</p>
       {a.paths.length > 0 && (
@@ -85,7 +89,7 @@ function Card({ a, busy, onApprove, onReject }: { a: Approval; busy: boolean } &
   );
 }
 
-export default function ApprovalPanel({ approvals, busy, error, onApprove, onReject, onApproveBatch }: Props) {
+export default function ApprovalPanel({ approvals, busy, error, onApprove, onReject, onApproveBatch, autoActive, onPauseAuto }: Props) {
   // Offer one-click approval for groups of 2+ Batch-mode actions in the same project folder.
   const groups = new Map<string, Approval[]>();
   for (const a of approvals) {
@@ -96,6 +100,14 @@ export default function ApprovalPanel({ approvals, busy, error, onApprove, onRej
   return (
     <section aria-label="Approvals" className="flex h-full flex-col">
       <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-muted">Pending approvals</h2>
+      {autoActive && (
+        <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-warn/60 bg-warn/10 p-3 text-sm">
+          <span>Auto-approval is ON for a project (new files only).</span>
+          <button type="button" onClick={onPauseAuto} className="min-h-10 shrink-0 rounded-lg bg-warn px-3 font-bold text-bg">
+            Pause auto-approval
+          </button>
+        </div>
+      )}
       {error && (
         <p role="alert" className="mb-3 rounded-lg border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
           {error}

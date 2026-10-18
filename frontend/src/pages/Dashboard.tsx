@@ -22,7 +22,7 @@ type WsState = "connecting" | "up" | "down";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
 
-export default function Dashboard({ onSettings, onLogout }: { onSettings: () => void; onLogout: () => void }) {
+export default function Dashboard({ onSettings, onProjects, onLogout }: { onSettings: () => void; onProjects: () => void; onLogout: () => void }) {
   const [tab, setTab] = useState<Tab>("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -37,6 +37,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
   const [side, setSide] = useState<"activity" | "memory">("activity"); // desktop: bottom of the right column
   const [memVersion, setMemVersion] = useState(0);
   const [wakeSignal, setWakeSignal] = useState(0);
+  const [autoActive, setAutoActive] = useState(false);
   const mounted = useRef(true);
 
   const refreshApprovals = useCallback(async () => {
@@ -49,6 +50,12 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
       /* transient; the next event or reconnect refreshes */
     }
   }, []);
+  const refreshAuto = useCallback(() => {
+    api
+      .projects()
+      .then((r) => mounted.current && setAutoActive(!r.auto_paused_everywhere && r.projects.some((p) => p.auto_approve && !p.auto_paused)))
+      .catch(() => {});
+  }, []);
   const refreshStatus = useCallback(() => {
     api.status().then((s) => mounted.current && setStatus(s)).catch(() => mounted.current && setStatus(null));
   }, []);
@@ -59,7 +66,8 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
     refreshApprovals();
     refreshStatus();
     refreshActivity();
-  }, [refreshApprovals, refreshStatus, refreshActivity]);
+    refreshAuto();
+  }, [refreshApprovals, refreshStatus, refreshActivity, refreshAuto]);
 
   // The same reply can arrive twice (WebSocket push and HTTP response); the id makes it idempotent.
   const pushAssistant = (content: string, id?: string | null, tool_calls?: ToolCallInfo[]) =>
@@ -90,7 +98,11 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
         api.history().then((r) => mounted.current && setMessages(r.messages ?? [])).catch(() => {});
         refreshApprovals();
         refreshActivity();
-        poll = setInterval(refreshStatus, 30000);
+        refreshAuto();
+        poll = setInterval(() => {
+          refreshStatus();
+          refreshAuto();
+        }, 30000);
 
         socket = new ReconnectingSocket({
           url: wsUrl(),
@@ -106,6 +118,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
             if (e.type === "activity") {
               setActivity((a) => [e.entry, ...a].slice(0, 500));
               if (e.entry.type.startsWith("memory_")) setMemVersion((v) => v + 1);
+              if (e.entry.type.startsWith("auto_approve")) refreshAuto();
               if (e.entry.type.startsWith("action_")) {
                 refreshApprovals();
                 refreshStatus();
@@ -136,7 +149,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
       if (retry) clearTimeout(retry);
       socket?.stop();
     };
-  }, [refreshAll, refreshApprovals, refreshStatus, refreshActivity]);
+  }, [refreshAll, refreshApprovals, refreshStatus, refreshActivity, refreshAuto]);
 
   // Pending count in the browser tab title.
   useEffect(() => {
@@ -202,6 +215,9 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
           <h1 className="text-base font-bold tracking-[0.25em] text-accent">JARVIS</h1>
         </div>
         <div className="flex gap-2">
+          <button type="button" onClick={onProjects} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+            Projects
+          </button>
           <button type="button" onClick={onSettings} className="min-h-10 rounded-lg border border-line px-3 text-sm">
             Settings
           </button>
@@ -229,6 +245,8 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
             onApprove={(id, name) => withBusy([id], () => api.approve(id, name))}
             onReject={(id) => withBusy([id], () => api.reject(id))}
             onApproveBatch={(ids) => withBusy(ids, () => api.approveBatch(ids))}
+            autoActive={autoActive}
+            onPauseAuto={() => api.pauseAllAuto(true).then(refreshAuto).catch((e) => setApprovalError(msg(e)))}
           />
         </div>
         <div className={`${show("activity")} min-h-0 flex-col gap-4`}>

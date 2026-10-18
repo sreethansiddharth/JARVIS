@@ -17,6 +17,9 @@ from ..core.config import PROJECT_ROOT, VERSION, Settings, load_settings_or_exit
 from ..core.db import init_db
 from ..core.events import EventHub
 from ..core.llm import GeminiClient
+from ..core.project_builder import ProjectBuilder
+from ..core.project_runtime import Runtime
+from ..core.projects import ProjectStore
 from ..core.logger import ActivityLogger, Redactor
 from ..memory.store import MemoryStore
 from ..voice.stt import GeminiTranscriber
@@ -25,14 +28,15 @@ from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, memories, settings as settings_routes, voice
+from .routes import activity, approvals, chat, memories, projects, settings as settings_routes, voice
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
 
 
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
-               guard: LoginGuard | None = None, transcriber=None, wake_factory=None) -> FastAPI:
+               guard: LoginGuard | None = None, transcriber=None, wake_factory=None,
+               project_llms: dict | None = None, check_runner=None, screenshot_fn=None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -55,11 +59,30 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
                                                  threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
     registry = build_default_registry(search_fn)
+    project_store = ProjectStore(settings.jarvis_db_path)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,
         protected_roots=[settings.jarvis_db_path.parent, settings.jarvis_log_dir],
+        projects=project_store, auto_daily_cap=settings.jarvis_auto_approve_daily_cap,
     )
     approval_service.expire_stale()
+
+    # Project Builder: one model client per role (planner / builder / integration), so a stronger model can be routed
+    # to planning and integration. Roles without their own model fall back to the main one.
+    if project_llms is None and settings.gemini_api_key and settings.gemini_model:
+        def _role(model: str):
+            return GeminiClient(settings.gemini_api_key, model or settings.gemini_model)
+        project_llms = {"planner": _role(settings.jarvis_model_planner), "builder": _role(settings.jarvis_model_builder),
+                        "integration": _role(settings.jarvis_model_integration)}
+    builder = None
+    if project_llms:
+        project_llms = {"planner": project_llms.get("planner") or project_llms["builder"],
+                        "builder": project_llms["builder"],
+                        "integration": project_llms.get("integration") or project_llms["builder"]}
+        builder = ProjectBuilder(Runtime(
+            store=project_store, approvals=approval_service, ctx=ctx, logger=logger, settings=settings, llms=project_llms,
+            data_dir=settings.jarvis_db_path.parent / "projects", check_runner=check_runner, screenshot_fn=screenshot_fn))
+        builder.recover()
 
     llm_status: dict = {"reachable": None, "last_check": None}
 
@@ -91,6 +114,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.logger = logger
     app.state.agent = agent
     app.state.approvals = approval_service
+    app.state.project_store = project_store
+    app.state.builder = builder
     app.state.hub = hub
     app.state.transcriber = transcriber
     app.state.wake = wake
@@ -133,7 +158,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         }
 
     # Everything else under /api requires auth.
-    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router):
+    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

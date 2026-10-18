@@ -19,7 +19,9 @@ from pathlib import Path
 from ..security.sandbox import SandboxError, resolve_safe_path
 from .registry import Prepared, Tool, ToolContext, ToolError
 
-ALLOWED_SUBCOMMANDS = {"status", "init", "add", "commit", "diff", "rev-parse", "config"}
+ALLOWED_SUBCOMMANDS = {"status", "init", "add", "commit", "diff", "rev-parse", "config", "switch", "merge", "branch"}
+# Branch names the Project Builder may create or switch to. Nothing else is ever passed to switch/merge.
+BRANCH_RE = re.compile(r"^(main|(version|integration)/[a-z0-9][a-z0-9-]{0,40})$")
 TIMEOUT_SECONDS = 30
 MAX_OUTPUT_CHARS = 200_000
 MAX_FILES = 500
@@ -70,6 +72,7 @@ def run_git(workspace: Path, repo: Path, args: list[str], extra_config: list[str
         raise ToolError(f"git {args[0] if args else ''} is not an allowed command.")
     if args[0] == "config" and args[1:2] != ["--get"]:
         raise ToolError("Only reading git config is allowed.")
+    _check_arg_shape(args)
     ws = Path(workspace).resolve()
     cwd = Path(repo).resolve()
     if not (cwd == ws or ws in cwd.parents):  # defence in depth: callers already ran the sandbox
@@ -88,6 +91,35 @@ def run_git(workspace: Path, repo: Path, args: list[str], extra_config: list[str
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         raise ToolError(f"git {args[0]} failed: {detail[-1][:300] if detail else 'unknown error'}")
     return proc.stdout[:MAX_OUTPUT_CHARS]
+
+
+def _check_arg_shape(args: list[str]) -> None:
+    """switch / merge / branch are only allowed in these exact shapes (no other flags, no free-form refs)."""
+    sub, rest = args[0], args[1:]
+    if sub == "switch":
+        ok = (len(rest) == 2 and rest[0] == "-c" and BRANCH_RE.match(rest[1])) or (len(rest) == 1 and BRANCH_RE.match(rest[0]))
+    elif sub == "merge":
+        ok = rest == ["--abort"] or (
+            len(rest) == 4 and rest[0] == "--no-ff" and rest[1] == "-m" and BRANCH_RE.match(rest[3])
+            and 0 < len(rest[2]) <= 200 and "\n" not in rest[2] and "\x00" not in rest[2])
+    elif sub == "branch":
+        ok = rest in (["--list"], ["--show-current"])
+    else:
+        return
+    if not ok:
+        raise ToolError(f"git {sub} was called with arguments that are not allowed.")
+
+
+def identity_config(ctx_workspace: Path, repo: Path) -> list[str]:
+    """Extra `-c user.*` options when no git identity is configured (commits and merges need one)."""
+    extra: list[str] = []
+    for key in ("user.name", "user.email"):
+        try:
+            if not run_git(ctx_workspace, repo, ["config", "--get", key]).strip():
+                extra = _DEFAULT_IDENTITY
+        except ToolError:
+            extra = _DEFAULT_IDENTITY
+    return extra
 
 
 # ---------------- helpers ----------------
@@ -257,13 +289,7 @@ def do_git_commit(ctx: ToolContext, path: str, message: str) -> dict:
     msg = _check_message(message)
     if not _staged(ctx, repo):
         raise ToolError("Nothing is staged.")
-    extra: list[str] = []
-    for key in ("user.name", "user.email"):  # fall back to a JARVIS identity only if none is configured
-        try:
-            if not run_git(ctx.workspace, repo, ["config", "--get", key]).strip():
-                extra = _DEFAULT_IDENTITY
-        except ToolError:
-            extra = _DEFAULT_IDENTITY
+    extra = identity_config(ctx.workspace, repo)  # JARVIS identity only if none is configured
     run_git(ctx.workspace, repo, ["commit", "-m", msg, "--no-verify", "--cleanup=strip"], extra_config=extra)
     short = run_git(ctx.workspace, repo, ["rev-parse", "--short", "HEAD"]).strip()
     return {"path": str(repo), "commit": short, "message": msg}
