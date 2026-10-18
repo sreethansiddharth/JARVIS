@@ -70,41 +70,65 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
 
   useEffect(() => {
     mounted.current = true;
-    api.history().then((r) => mounted.current && setMessages(r.messages ?? [])).catch(() => {});
-    refreshAll();
-    const poll = setInterval(refreshStatus, 30000);
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let socket: ReconnectingSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
-    const socket = new ReconnectingSocket({
-      url: wsUrl(),
-      getToken,
-      onStatus: (up) => {
+    // Check the token with ONE request first. A stale token would otherwise fire many parallel requests that all
+    // fail, which the server counts toward its failed-login lockout.
+    const boot = () =>
+      api
+      .status()
+      .then((st) => {
         if (!mounted.current) return;
-        setWs(up ? "up" : "down");
-        if (up) refreshAll(); // catch up on anything missed while offline
-      },
-      onEvent: (e: WsEvent) => {
-        if (!mounted.current) return;
-        if (e.type === "activity") {
-          setActivity((a) => [e.entry, ...a].slice(0, 500));
-          if (e.entry.type.startsWith("action_")) {
-            refreshApprovals();
-            refreshStatus();
-          }
-        } else if (e.type === "approvals_changed") {
-          refreshApprovals();
-          refreshStatus();
-        } else if (e.type === "chat") {
-          pushAssistant(e.content, e.id, e.tool_calls);
-        }
-      },
-    });
-    socket.start();
+        setStatus(st);
+        api.history().then((r) => mounted.current && setMessages(r.messages ?? [])).catch(() => {});
+        refreshApprovals();
+        refreshActivity();
+        poll = setInterval(refreshStatus, 30000);
+
+        socket = new ReconnectingSocket({
+          url: wsUrl(),
+          getToken,
+          onStatus: (up) => {
+            if (!mounted.current) return;
+            setWs(up ? "up" : "down");
+            if (up) refreshAll(); // catch up on anything missed while offline
+          },
+          onAuthRejected: () => window.dispatchEvent(new Event("jarvis:unauthorized")),
+          onEvent: (e: WsEvent) => {
+            if (!mounted.current) return;
+            if (e.type === "activity") {
+              setActivity((a) => [e.entry, ...a].slice(0, 500));
+              if (e.entry.type.startsWith("action_")) {
+                refreshApprovals();
+                refreshStatus();
+              }
+            } else if (e.type === "approvals_changed") {
+              refreshApprovals();
+              refreshStatus();
+            } else if (e.type === "chat") {
+              pushAssistant(e.content, e.id, e.tool_calls);
+            }
+          },
+        });
+        socket.start();
+      })
+      .catch((e) => {
+        // 401 already triggered logout. Anything else (server down): show offline and retry the whole startup.
+        if (!mounted.current || (e as { status?: number })?.status === 401) return;
+        setWs("down");
+        retry = setTimeout(boot, 3000);
+      });
+    boot();
+
     return () => {
       mounted.current = false;
-      clearInterval(poll);
-      socket.stop();
+      if (poll) clearInterval(poll);
+      if (retry) clearTimeout(retry);
+      socket?.stop();
     };
-  }, [refreshAll, refreshApprovals, refreshStatus]);
+  }, [refreshAll, refreshApprovals, refreshStatus, refreshActivity]);
 
   // Pending count in the browser tab title.
   useEffect(() => {

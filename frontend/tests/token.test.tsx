@@ -27,6 +27,14 @@ describe("token storage", () => {
     expect(await verifyToken("good")).toBe(true);
   });
 
+  it("verifyToken surfaces the server's lockout message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Too many failed attempts. Try again in 15 minute(s)." }), { status: 429 })),
+    );
+    await expect(verifyToken("x")).rejects.toThrow(/Too many failed attempts/);
+  });
+
   it("verifyToken reports an unreachable server instead of 'wrong token'", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
     await expect(verifyToken("x")).rejects.toThrow(/Cannot reach/);

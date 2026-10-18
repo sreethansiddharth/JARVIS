@@ -49,6 +49,8 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("PAGE ERROR:", e.message));
+  const cspViolations = [];
+  page.on("console", (m) => /content security policy/i.test(m.text()) && cspViolations.push(m.text()));
 
   // --- login ---
   await page.goto(URL);
@@ -185,10 +187,56 @@ try {
   check("dashboard still works after reconnect", true);
   await page.screenshot({ path: path.join(STATE, "desktop.png") });
 
+  // --- security headers + CSP in a real browser ---
+  for (const p of ["/", "/api/health"]) {
+    const h = await page.evaluate(async (u) => Object.fromEntries((await fetch(u)).headers), p);
+    check(`headers on ${p}`, h["x-content-type-options"] === "nosniff" && h["x-frame-options"] === "DENY" && h["referrer-policy"] === "no-referrer" && /default-src 'self'/.test(h["content-security-policy"]), "");
+  }
+  check("no CSP violations while using the dashboard", cspViolations.length === 0, cspViolations.join(" | "));
+  const noCors = await page.evaluate(async (u) => {
+    try { await fetch(u + "/api/health", { mode: "cors", headers: { "X-Probe": "1" } }); return "allowed"; } catch { return "blocked"; }
+  }, "http://localhost:" + PORT);
+  check("cross-origin fetch from the dashboard to another origin is blocked by CORS", noCors === "blocked", noCors);
+  const embedded = await page.evaluate(async (u) => {
+    const f = document.createElement("iframe"); f.src = u; document.body.appendChild(f);
+    await new Promise((r) => setTimeout(r, 800)); return f.contentDocument === null || f.contentDocument.body?.innerHTML === "" || f.contentWindow?.location.href === "about:blank";
+  }, URL + "/");
+  check("page cannot be framed (X-Frame-Options/CSP)", embedded === true);
+
   // --- logout ---
   await page.getByRole("button", { name: "Log out" }).click();
   await page.getByLabel("Access token").waitFor();
   check("logout clears token", (await page.evaluate(() => localStorage.getItem("jarvis_token"))) === null);
+  // --- a stale token must not lock the user out of their own server ---
+  const sctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const sp = await sctx.newPage();
+  await sp.addInitScript(() => localStorage.setItem("jarvis_token", "stale-old-token"));
+  await sp.goto(URL);
+  await sp.getByLabel("Access token").waitFor({ timeout: 8000 });
+  await sp.waitForTimeout(3000); // any reconnect storm would show up as extra failures by now
+  check("stale token: bounced back to login", true);
+  const afterStale = await fetch(`${URL}/api/activity?limit=1`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  check("stale token did not trigger a lockout (correct token still works)", afterStale.status === 200, `status ${afterStale.status}`);
+  await sctx.close();
+
+  // --- lockout through the UI: 5 wrong tokens, then the right one is refused ---
+  const lctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const lp = await lctx.newPage();
+  await lp.goto(URL);
+  for (let i = 0; i < 5; i++) {
+    await lp.getByLabel("Access token").fill(`wrong-guess-${i}`);
+    await lp.getByRole("button", { name: "Sign in" }).click();
+    await lp.getByRole("alert").waitFor();
+  }
+  await lp.getByLabel("Access token").fill(TOKEN);
+  await lp.getByRole("button", { name: "Sign in" }).click();
+  await lp.getByRole("alert").filter({ hasText: "Too many failed attempts" }).waitFor({ timeout: 5000 });
+  check("5 wrong tokens -> sixth attempt (correct token) refused with lockout message", true);
+  check("locked-out login did not store the token", (await lp.evaluate(() => localStorage.getItem("jarvis_token"))) === null);
+  const locked = await fetch(`${URL}/api/activity?limit=1`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  check("API returns 429 with Retry-After during lockout", locked.status === 429 && Number(locked.headers.get("retry-after")) > 800, `${locked.status} ${locked.headers.get("retry-after")}`);
+  check("/api/health still answers during lockout", (await fetch(`${URL}/api/health`)).status === 200);
+  await lctx.close();
 } catch (e) {
   console.log("E2E ERROR:", e.message);
   results.push({ name: "e2e crashed", ok: false });

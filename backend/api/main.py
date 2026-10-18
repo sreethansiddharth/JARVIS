@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from ..core.agent import Agent
@@ -20,13 +21,15 @@ from ..core.logger import ActivityLogger, Redactor
 from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
+from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
 from .routes import activity, approvals, chat, settings as settings_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
 
 
-def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
+               guard: LoginGuard | None = None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -63,6 +66,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
                    port=settings.jarvis_port, gemini_configured=agent is not None,
                    workspace=str(settings.jarvis_workspace))
+        if not is_loopback(settings.jarvis_host):
+            logger.log("network_exposure_warning", f"Configured to listen on {settings.jarvis_host}: reachable from "
+                       "other devices. Prefer JARVIS_HOST=127.0.0.1 with `tailscale serve`.", host=settings.jarvis_host)
         yield
         logger.log("shutdown", "JARVIS stopped")
 
@@ -72,9 +78,26 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.agent = agent
     app.state.approvals = approval_service
     app.state.hub = hub
+    app.state.guard = guard or LoginGuard()
     app.state.llm_status = llm_status
     app.state.approval_limiter = RateLimiter(30, 60)
     app.state.started_at = time.monotonic()
+
+    # CORS: the dashboard is same-origin, so by default NO cross-origin caller is allowed. Extra origins
+    # (e.g. your Tailscale https name) come from JARVIS_ALLOWED_ORIGINS. Added before the headers middleware
+    # below so that one wraps it.
+    app.add_middleware(
+        CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"], max_age=600,
+    )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for k, v in security_headers(request.headers.get("host"), request.headers.get("x-forwarded-proto"),
+                                     request.url.path).items():
+            response.headers.setdefault(k, v)
+        return response
 
     def uptime() -> float:
         return round(time.monotonic() - app.state.started_at, 1)
@@ -99,6 +122,18 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     async def ws_endpoint(ws: WebSocket):
         """Live events. Auth is the first message ({"type":"auth","token":...}) so the token never appears in a URL."""
         await ws.accept()
+        ip = client_ip(ws.client.host if ws.client else None, ws.headers.get("x-forwarded-for"))
+        if not ws_origin_allowed(ws.headers.get("origin"), ws.headers.get("host"), ws.headers.get("x-forwarded-host"),
+                                 settings.allowed_origins):
+            logger.log("ws_origin_rejected", "WebSocket from an unexpected origin refused", ip=ip,
+                       origin=ws.headers.get("origin"), host=ws.headers.get("host"))
+            await ws.close(code=4403)
+            return
+        wait = app.state.guard.retry_after(ip)
+        if wait:
+            logger.log("auth_blocked", "WebSocket from locked-out address refused", ip=ip, path="/ws", retry_after=wait)
+            await ws.close(code=4429)
+            return
         ok = False
         try:
             first = await asyncio.wait_for(ws.receive_json(), timeout=WS_AUTH_TIMEOUT_SECONDS)
@@ -107,12 +142,17 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         except Exception:  # noqa: BLE001 - timeout, bad JSON, disconnect: all mean "not authenticated"
             ok = False
         if not ok:
-            logger.log("auth_failed", "Rejected WebSocket connection", path="/ws")
+            count, locked = app.state.guard.record_failure(ip)
+            logger.log("auth_failed", "Rejected WebSocket connection", ip=ip, path="/ws", failures_in_window=count)
+            if locked:
+                logger.log("auth_lockout", "Too many failed attempts; address locked out", ip=ip,
+                           block_seconds=app.state.guard.block)
             try:
                 await ws.close(code=4401)
             except Exception:  # noqa: BLE001
                 pass
             return
+        app.state.guard.record_success(ip)
         queue = hub.subscribe()
 
         async def pump():

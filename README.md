@@ -1,6 +1,6 @@
 # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.4 (Dashboard)** - web UI (installable PWA) for chat, approvals, activity and status. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.5 (Remote access)** - installable web UI for chat, approvals, activity and status, usable from your iPhone over Tailscale HTTPS. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -9,8 +9,10 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 copy .env.example .env          # then edit JARVIS_WORKSPACE
 .venv\Scripts\python -m backend.scripts.make_token   # prints your token ONCE, stores only its hash in .env
-.venv\Scripts\python -m uvicorn backend.api.main:app --port 5000
+.venv\Scripts\python -m backend.run                  # honours JARVIS_HOST / JARVIS_PORT from .env
 ```
+
+(`python -m uvicorn backend.api.main:app --port 5000` also works, but then uvicorn's own `--host` flag decides the binding and `JARVIS_HOST` is ignored.)
 
 Check it:
 
@@ -29,7 +31,7 @@ cd frontend
 npm install
 npm run build          # produces frontend/dist, which the backend serves at /
 cd ..
-.venv\Scripts\python -m uvicorn backend.api.main:app --port 5000
+.venv\Scripts\python -m backend.run
 ```
 
 Open http://127.0.0.1:5000 and sign in with your token. For UI development run `npm run dev` (port 5173, proxies `/api` and `/ws` to the backend).
@@ -39,6 +41,27 @@ Open http://127.0.0.1:5000 and sign in with your token. For UI development run `
 - **PWA:** `manifest.json` + icons + a service worker that caches the app shell only (never `/api` or `/ws`). Chrome/Edge show "Install app"; on iPhone use Share -> Add to Home Screen (needs HTTPS, see v0.5).
 - **Tests:** `npm test` (Vitest) and the browser e2e `npm run e2e` (needs Edge + a built frontend; drives a demo server with a scripted fake model, no Gemini key).
 - `GET /api/status` feeds the status card. "Gemini reachable" reflects the outcome of the most recent model call (no extra API calls are made).
+
+## Use from iPhone (v0.5)
+
+The safest setup keeps JARVIS listening on this PC only (`JARVIS_HOST=127.0.0.1`) and lets **Tailscale** publish it as HTTPS to your own devices. Nothing is exposed to your Wi-Fi or the internet.
+
+1. Install Tailscale on the PC and on the iPhone and sign in to the **same account** on both.
+2. In the Tailscale admin console (DNS page) turn on **MagicDNS** and **HTTPS Certificates**.
+3. Start JARVIS: `.venv\Scripts\python -m backend.run` (with `JARVIS_HOST=127.0.0.1`).
+4. On the PC run: `tailscale serve --bg 5000`. It prints an address like `https://<pc-name>.<tailnet>.ts.net`. Check it with `tailscale serve status`.
+5. **Do not use `tailscale funnel`.** Funnel publishes to the public internet; `serve` stays inside your tailnet. `tailscale funnel status` should say it is off.
+6. On the iPhone (Tailscale connected) open that address in **Safari**, sign in with your token, then Share -> **Add to Home Screen**. Opening it from the home-screen icon gives the standalone app.
+7. HTTPS is what lets iOS grant microphone access later (v0.8).
+
+To stop sharing: `tailscale serve reset`.
+
+**Security model for remote access**
+
+- **Lockout:** 5 wrong tokens from one address within 10 minutes blocks that address for 15 minutes. The block also refuses the correct token, covers both the REST API and `/ws`, and every failed attempt is logged (address only, never the token). Behind `tailscale serve` every request reaches JARVIS from `127.0.0.1`, so the real caller address is taken from `X-Forwarded-For`, and only when the direct peer is this PC (a remote caller cannot forge it). The block list is in memory: restarting JARVIS clears it.
+- **Headers on every response:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy` (own origin only, no inline scripts, WebSocket only to the page's own host), `Permissions-Policy` (microphone only for this origin), `Cache-Control: no-store` on `/api/*`, and HSTS when reached over HTTPS.
+- **CORS:** same-origin only by default (the dashboard needs no CORS). Add other dashboard origins with `JARVIS_ALLOWED_ORIGINS=https://<pc-name>.<tailnet>.ts.net,...`. The WebSocket also checks the browser `Origin` against the host it was reached on; if the phone shows "Connection lost" while pages load, look for `ws_origin_rejected` in the Activity log and add that origin to `JARVIS_ALLOWED_ORIGINS`.
+- **Direct LAN binding (not recommended):** `JARVIS_HOST=0.0.0.0` makes JARVIS listen on every network interface. `backend.run` prints a warning, the activity log records `network_exposure_warning`, and the server refuses to start unless `JARVIS_TOKEN_HASH` is set. Windows Firewall will probably prompt you, and the connection is plain HTTP (no microphone on iPhone).
 
 ## Chat (v0.2)
 
@@ -82,6 +105,7 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - `backend/core/db.py` - SQLite tables `pending_actions`, `activity_log`, `chat_messages`
 - `backend/security/sandbox.py` - `resolve_safe_path()`; rejects `..`, outside-absolute, UNC, drive-relative, escaping symlinks/junctions
 - `backend/api/auth.py` - bearer token, SHA-256 compared with `hmac.compare_digest`
+- `backend/api/security.py` - login lockout, client IP, security headers/CSP, WebSocket origin check; `backend/run.py` - entry point that honours `JARVIS_HOST`
 - `backend/scripts/make_token.py` - token generator
 
 ## Decisions
@@ -89,7 +113,8 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Sandbox is stricter than required:** any `..` component is rejected even if it would stay inside the workspace.
 - **Relative paths** in tool calls are resolved against the workspace; relative `JARVIS_LOG_DIR` / `JARVIS_DB_PATH` are resolved against the project root (not the current directory).
 - **Redaction** also masks any 64-hex string (so token hashes never reach logs) and values under keys named like `token`, `api_key`, `password`.
-- **Host binding:** v0.1 binds to uvicorn's default `127.0.0.1`. `JARVIS_HOST` is parsed and logged but not yet used for binding; the `0.0.0.0` path and its guard rails are v0.5.
+- **Host binding:** `python -m backend.run` binds to `JARVIS_HOST` (default `127.0.0.1`). Launching through the `uvicorn` command line ignores `JARVIS_HOST`; use `backend.run` (the Windows auto-start in v0.9 will too).
+- **Lockout details:** only requests that present a wrong token count as guesses (a request with no token at all does not), a successful login clears the counter, and the dashboard checks its stored token with a single request before opening other requests or the WebSocket, and stops reconnecting once the server rejects it (close code 4401). Without that, a stale token would lock you out of your own server.
 - **Git:** local only; nothing is ever pushed.
 - `/api/health` is the only unauthenticated route; every other `/api/*` route is added under the auth dependency.
 - **Web search** uses the `ddgs` package (DuckDuckGo, no API key). Results are flagged `untrusted_content` and the system prompt tells the model to treat them as data. Swap `search_fn` in `create_app` to use another provider.
@@ -104,7 +129,6 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - `write_file` limits (200 KB, no binary extensions) were pulled forward from R0.7.5.
 - **Protected roots:** JARVIS's own data/log directories count as Tier 3 only when they sit inside the workspace.
 - **Mockup:** no mockup file was in the project folder; the UI follows the spec's description (deep navy/black, cyan accents) via Tailwind design tokens in `frontend/src/index.css`.
-- **Static serving:** the backend serves `frontend/dist` with an SPA fallback; unknown `/api/*` paths and missing files with an extension return 404 (never `index.html`). Security headers and CORS lock-down are v0.5.
-- **Tasks panel** = recently decided actions (executed / failed / rejected / expired).
+- **Static serving:** the backend serves `frontend/dist` with an SPA fallback; unknown `/api/*` paths and missing files with an extension return 404 (never `index.html`).- **Tasks panel** = recently decided actions (executed / failed / rejected / expired).
 - **Batch button:** when 2+ Batch-mode actions from one project are pending, the Approvals tab offers one "Approve all" button (uses `/api/approvals/batch/approve`).
 - **Tests on Node 25:** Node's built-in experimental `localStorage` shadows jsdom's, so `tests/setup.ts` installs an in-memory Storage.

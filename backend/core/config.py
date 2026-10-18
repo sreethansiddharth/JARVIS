@@ -5,11 +5,11 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import ValidationError, field_validator
+from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 
 class ConfigError(Exception):
@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     jarvis_workspace: Path
     jarvis_host: str = "127.0.0.1"
     jarvis_port: int = 5000
+    jarvis_allowed_origins: str = ""  # comma-separated extra dashboard origins, e.g. https://pc.tail1234.ts.net
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
 
@@ -55,6 +56,25 @@ class Settings(BaseSettings):
     @classmethod
     def _workspace(cls, v: Path) -> Path:
         return Path(v).expanduser().resolve()
+
+    @field_validator("jarvis_host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _network_exposure_needs_token(self):
+        # Redundant with the required-field check, but states the rule explicitly (spec R0.5.1).
+        if self.jarvis_host.lower().strip("[]") not in ("127.0.0.1", "::1", "localhost") and not self.jarvis_token_hash:
+            raise ValueError("refusing to bind to a non-loopback host without JARVIS_TOKEN_HASH")
+        return self
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.jarvis_allowed_origins.split(",") if o.strip()]
 
 
 def load_settings() -> Settings:

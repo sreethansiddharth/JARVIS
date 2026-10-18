@@ -8,6 +8,7 @@ export type WsEvent =
   | { type: "approvals_changed" }
   | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[] };
 
+export const CLOSE_UNAUTHORIZED = 4401;
 export const BACKOFF_BASE_MS = 1000;
 export const BACKOFF_MAX_MS = 15000;
 
@@ -31,6 +32,8 @@ export interface ReconnectOptions {
   getToken: () => string | null;
   onEvent: (e: WsEvent) => void;
   onStatus: (connected: boolean) => void;
+  /** The server closed the socket because the token was rejected (4401): stop retrying. */
+  onAuthRejected?: () => void;
   createSocket?: (url: string) => SocketLike;
   random?: () => number;
 }
@@ -95,9 +98,16 @@ export class ReconnectingSocket {
     s.onerror = () => {
       /* onclose follows */
     };
-    s.onclose = () => {
+    s.onclose = (ev) => {
       if (this.socket === s) this.socket = null;
       this.opts.onStatus(false);
+      const code = (ev as { code?: number } | undefined)?.code;
+      if (code === CLOSE_UNAUTHORIZED) {
+        // Retrying with a rejected token would only feed the server's lockout counter.
+        this.stopped = true;
+        this.opts.onAuthRejected?.();
+        return;
+      }
       this.scheduleReconnect();
     };
   }

@@ -21,8 +21,8 @@ class FakeSocket implements SocketLike {
   serverSays(obj: unknown) {
     this.onmessage?.({ data: JSON.stringify(obj) });
   }
-  drop() {
-    this.onclose?.({});
+  drop(code?: number) {
+    this.onclose?.({ code });
   }
 }
 
@@ -118,6 +118,40 @@ describe("ReconnectingSocket", () => {
     b.ws.start();
     b.ws.stop();
     expect(b.sockets[0].closed).toBe(true);
+  });
+
+  it("stops retrying when the server rejects the token (4401) and reports it", () => {
+    const sockets: FakeSocket[] = [];
+    const rejected = vi.fn();
+    const ws = new ReconnectingSocket({
+      url: "ws://x/ws",
+      getToken: () => "stale",
+      onEvent: () => {},
+      onStatus: () => {},
+      onAuthRejected: rejected,
+      createSocket: () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+    });
+    ws.start();
+    sockets[0].open();
+    sockets[0].drop(4401);
+    vi.advanceTimersByTime(120000);
+    expect(sockets).toHaveLength(1); // no reconnect storm that would feed the lockout counter
+    expect(rejected).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps retrying after other close codes, e.g. lockout (4429) or a normal drop", () => {
+    const { ws, sockets } = setup();
+    ws.start();
+    sockets[0].drop(4429);
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    sockets[1].drop(1006);
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(3);
   });
 
   it("does not connect without a token", () => {

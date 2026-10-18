@@ -107,7 +107,16 @@ export async function verifyToken(token: string): Promise<boolean> {
   try {
     const res = await fetch("/api/activity?limit=1", { headers: { Authorization: `Bearer ${token.trim()}` } });
     if (res.status === 401) return false;
-    if (!res.ok) throw new ApiError(`Server returned ${res.status}.`, res.status);
+    if (!res.ok) {
+      let detail = `Server returned ${res.status}.`;
+      try {
+        const body = await res.json();
+        if (typeof body?.detail === "string") detail = body.detail; // e.g. the lockout message
+      } catch {
+        /* keep the generic message */
+      }
+      throw new ApiError(detail, res.status);
+    }
     return true;
   } catch (e) {
     if (e instanceof ApiError) throw e;
