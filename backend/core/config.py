@@ -1,0 +1,80 @@
+"""Settings loader. Fails closed: the server refuses to start without a token hash or workspace."""
+from __future__ import annotations
+
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+VERSION = "0.1.0"
+
+
+class ConfigError(Exception):
+    pass
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", case_sensitive=False
+    )
+
+    gemini_api_key: str = ""
+    gemini_model: str = ""
+    jarvis_token_hash: str
+    jarvis_workspace: Path
+    jarvis_host: str = "127.0.0.1"
+    jarvis_port: int = 5000
+    jarvis_log_dir: Path = Path("./data/logs")
+    jarvis_db_path: Path = Path("./data/jarvis.db")
+
+    @field_validator("jarvis_token_hash", "jarvis_workspace", mode="before")
+    @classmethod
+    def _not_blank(cls, v):
+        if v is None or str(v).strip() == "":
+            raise ValueError("must not be empty")
+        return v
+
+    @field_validator("jarvis_token_hash")
+    @classmethod
+    def _hash_format(cls, v: str) -> str:
+        v = v.strip().lower()
+        if len(v) != 64 or any(c not in "0123456789abcdef" for c in v):
+            raise ValueError("must be a SHA-256 hex digest (run: python -m backend.scripts.make_token)")
+        return v
+
+    @field_validator("jarvis_log_dir", "jarvis_db_path")
+    @classmethod
+    def _anchor(cls, v: Path) -> Path:
+        # Relative paths are anchored to the project root, not the current directory.
+        return (v if v.is_absolute() else PROJECT_ROOT / v).resolve()
+
+    @field_validator("jarvis_workspace")
+    @classmethod
+    def _workspace(cls, v: Path) -> Path:
+        return Path(v).expanduser().resolve()
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()  # type: ignore[call-arg]
+    except ValidationError as e:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc']).upper()}: {err['msg']}" for err in e.errors()
+        )
+        raise ConfigError(f"Invalid configuration - {problems}. See .env.example.") from None
+
+
+def load_settings_or_exit() -> Settings:
+    try:
+        return load_settings()
+    except ConfigError as e:
+        print(f"\nJARVIS cannot start: {e}\n", file=sys.stderr)
+        raise SystemExit(1)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return load_settings_or_exit()
