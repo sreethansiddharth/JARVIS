@@ -1,0 +1,2 @@
+# Pin every dependency to an exact version (name==version).
+pytest==9.1.1

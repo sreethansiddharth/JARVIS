@@ -1,6 +1,6 @@
 # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.6 (Memory)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.7 (Git and report tools)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -62,6 +62,28 @@ To stop sharing: `tailscale serve reset`.
 - **Headers on every response:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy` (own origin only, no inline scripts, WebSocket only to the page's own host), `Permissions-Policy` (microphone only for this origin), `Cache-Control: no-store` on `/api/*`, and HSTS when reached over HTTPS.
 - **CORS:** same-origin only by default (the dashboard needs no CORS). Add other dashboard origins with `JARVIS_ALLOWED_ORIGINS=https://<pc-name>.<tailnet>.ts.net,...`. The WebSocket also checks the browser `Origin` against the host it was reached on; if the phone shows "Connection lost" while pages load, look for `ws_origin_rejected` in the Activity log and add that origin to `JARVIS_ALLOWED_ORIGINS`.
 - **Direct LAN binding (not recommended):** `JARVIS_HOST=0.0.0.0` makes JARVIS listen on every network interface. `backend.run` prints a warning, the activity log records `network_exposure_warning`, and the server refuses to start unless `JARVIS_TOKEN_HASH` is set. Windows Firewall will probably prompt you, and the connection is plain HTTP (no microphone on iPhone).
+
+## Projects, reports and git (v0.7)
+
+| Tool | Risk | What it does |
+|---|---|---|
+| `create_project(name, template)` | write, Tier 1 | New project folder from `python-basic` (`src/`, `tests/`, `README.md`, `.gitignore`, `requirements.txt`), `report` (`report.md`, `figures/`) or `web-basic` (`index.html`, `style.css`, `script.js`). The approval card lists the folder and every file, plus a tree preview. Templates live in `backend/templates/`. |
+| `draft_report(path, title, sections)` | write, Tier 1 in a project | Writes a Markdown file (`.md`, must not exist). The card shows the first 40 lines. |
+| `git_status(path)` | **read** | Branch and changed files. No approval. |
+| `git_init(path)` | write, Tier 1 | `git init -b main` in an existing project folder. |
+| `git_add(path, files)` | write, Tier 2 | Stage files (`.` = everything not ignored). The card lists the exact files that would be staged. |
+| `git_commit(path, message)` | write, Tier 2 | Commit what is staged; message 5-200 characters. The card lists the staged files. |
+
+There is **no `git_push`** (the spec leaves pushing for a later decision), and no clone/pull/fetch/remote/reset.
+
+**Git safety**
+
+- One fixed wrapper (`tools/git_tools.py::run_git`) runs `subprocess.run([...], shell=False)` with an allow-list of sub-commands (`status init add commit diff rev-parse`, and `config --get`), only inside the workspace and only in a folder that has its own `.git` (a repo higher up is never picked up).
+- Anything in a repo that could make git run a program is disabled on every call: hooks are redirected to an empty folder, `core.fsmonitor` is off, no pager/editor/GPG prompt, pathspec magic is off, inherited `GIT_*` variables are dropped. Tests prove a post-commit hook and an fsmonitor command in a repo do **not** run (each with a control experiment showing plain git would run them).
+- File tools refuse to create, change, move or rename anything inside a `.git` folder, so JARVIS cannot plant a hook or edit the repo config.
+- `git add` / `git commit` enumerate the exact files up-front. If the set changes between your approval and execution, the action is refused. Staging a credential-looking file (`.env`, `*.pem`, `id_rsa`, ...) or a commit message containing a secret makes the action Tier 3 / Safe mode.
+- **Steps are sequential:** a step is validated against the repo as it is when proposed, so JARVIS can only propose `git_add` after `git_init` has actually run, and `git_commit` after files are staged. Each of the three needs its own approval, in order. After each approval JARVIS is notified and can propose the next step.
+- Commits use your git identity if configured, otherwise `JARVIS <jarvis@localhost>`.
 
 ## Memory (v0.6)
 
@@ -147,3 +169,6 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Memory restrictions:** contact details (emails, phone numbers) are refused in memories too, the stricter reading of "no sensitive data", so a note like "my mentor's email is ..." cannot be saved.
 - **Memory approvals are always Safe mode** (Tier 3, one at a time) because they write to long-term memory, which the spec lists as Tier 3 territory. Dashboard deletes are direct (not agent actions).
 - **Password-sentence detection** ("my password is ...", "pin = 4821") was added to the shared sensitive-content patterns, so it also affects file-write tiers.
+- **Not built in v0.7:** the optional `.docx` export of reports (R0.7.4, not a gate for this version). Diffs for `git_add`/`git_commit` are shown as file lists with a status (new/modified/deleted) rather than full diffs.
+- **`pytest.ini`** limits collection to `backend/tests` so the sample projects under `backend/templates/` (which have their own tests) are not collected.
+- **Project names** must be 1-64 letters, digits, `.`, `-`, `_`, directly inside the workspace, not reserved (`data`, `memory`, Windows device names, anything starting with `.git`).

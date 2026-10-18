@@ -40,6 +40,16 @@ class Demo:
         if "what do you remember" in t:
             notes = [ln for ln in system.splitlines() if ln.startswith("- #")]
             return LLMResponse(text="I remember: " + " | ".join(notes) if notes else "I have nothing saved.")
+        if m := re.match(r"setup project (\S+)", t):
+            return LLMResponse(calls=[ToolCall("create_project", {"name": m.group(1), "template": "python-basic"})])
+        if m := re.match(r"git status (\S+)", t):
+            return LLMResponse(calls=[ToolCall("git_status", {"path": m.group(1)})])
+        if m := re.match(r"git init (\S+)", t):
+            return LLMResponse(calls=[ToolCall("git_init", {"path": m.group(1)})])
+        if m := re.match(r"git add (\S+)", t):
+            return LLMResponse(calls=[ToolCall("git_add", {"path": m.group(1), "files": ["."]})])
+        if m := re.match(r"git commit (\S+): (.+)", t):
+            return LLMResponse(calls=[ToolCall("git_commit", {"path": m.group(1), "message": m.group(2)})])
         if "list" in t:
             return LLMResponse(calls=[ToolCall("list_directory", {"path": "."})])
         return LLMResponse(text="You said: " + t)

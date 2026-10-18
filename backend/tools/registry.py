@@ -143,9 +143,9 @@ class ToolRegistry:
 
 
 def build_default_registry(search_fn: Callable[[str, int], list[dict]] | None = None) -> ToolRegistry:
-    from . import file_writes, files, memory_tools, system, web
+    from . import file_writes, files, git_tools, memory_tools, projects, reports, system, web
 
     reg = ToolRegistry()
-    for t in (*files.TOOLS, *file_writes.WRITE_TOOLS, *memory_tools.TOOLS, *system.TOOLS, *web.make_tools(search_fn)):
+    for t in (*files.TOOLS, *file_writes.WRITE_TOOLS, *memory_tools.TOOLS, *git_tools.TOOLS, *projects.TOOLS, *reports.TOOLS, *system.TOOLS, *web.make_tools(search_fn)):
         reg.register(t)
     return reg

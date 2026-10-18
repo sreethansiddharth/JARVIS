@@ -33,9 +33,20 @@ def _root(ctx: ToolContext) -> Path:
     return ctx.workspace.resolve()
 
 
+def _not_git_internals(ctx: ToolContext, p: Path) -> None:
+    """Hooks and config inside .git can make git run programs, so file tools never create or change them."""
+    try:
+        parts = p.relative_to(_root(ctx)).parts
+    except ValueError:
+        return
+    if any(part.lower() == ".git" for part in parts):
+        raise ToolError("Files inside .git directories cannot be created, changed or moved by JARVIS.")
+
+
 # ---- create_folder ----
 def prepare_create_folder(ctx: ToolContext, path: str) -> Prepared:
     p = resolve_safe_path(path, ctx.workspace)
+    _not_git_internals(ctx, p)
     if p == _root(ctx):
         raise ToolError("The workspace root already exists.")
     if p.exists():
@@ -52,6 +63,7 @@ def do_create_folder(ctx: ToolContext, path: str) -> dict:
 # ---- write_file ----
 def prepare_write_file(ctx: ToolContext, path: str, content: str, overwrite: bool = False) -> Prepared:
     p = resolve_safe_path(path, ctx.workspace)
+    _not_git_internals(ctx, p)
     if p == _root(ctx) or p.is_dir():
         raise ToolError(f"'{path}' is a folder, not a file.")
     if p.suffix.lower() in BINARY_EXTENSIONS:
@@ -91,6 +103,8 @@ def do_write_file(ctx: ToolContext, path: str, content: str, overwrite: bool = F
 def prepare_move_path(ctx: ToolContext, source: str, destination: str) -> Prepared:
     src = resolve_safe_path(source, ctx.workspace)
     dst = resolve_safe_path(destination, ctx.workspace)
+    _not_git_internals(ctx, src)
+    _not_git_internals(ctx, dst)
     if src == _root(ctx):
         raise ToolError("Cannot move the workspace root.")
     if not src.exists():
@@ -123,6 +137,8 @@ def _rename_target(ctx: ToolContext, path: str, new_name: str) -> tuple[Path, Pa
 
 def prepare_rename_path(ctx: ToolContext, path: str, new_name: str) -> Prepared:
     p, dst = _rename_target(ctx, path, new_name)
+    _not_git_internals(ctx, p)
+    _not_git_internals(ctx, dst)
     if p == _root(ctx):
         raise ToolError("Cannot rename the workspace root.")
     if not p.exists():

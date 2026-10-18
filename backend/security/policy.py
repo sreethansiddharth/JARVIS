@@ -17,6 +17,9 @@ from typing import Iterable
 
 MAX_BATCH_ACTIONS = 50
 MEMORY_OPS = ('remember', 'forget')
+# Project-scoped operations that need no per-file depth rule. git_init/create_project are Tier 1 (new things in
+# a project); git add/commit are Tier 2 (changes inside a project repo).
+PROJECT_OPS = {'create_project': 1, 'git_init': 1, 'git_add': 2, 'git_commit': 2}
 
 # ---- sensitive content -----------------------------------------------------------------------
 
@@ -119,8 +122,10 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
         bump(3, "changes long-term memory")  # memory writes are always Safe mode: one approval each
     elif op in ("delete", "move", "rename"):
         bump(3, f"{op} of existing data")
-    elif op not in ("create_folder", "create_file", "modify_file"):
+    elif op not in ("create_folder", "create_file", "modify_file", *PROJECT_OPS):
         bump(3, "unrecognised operation")
+    if op in PROJECT_OPS:
+        tier = max(tier, PROJECT_OPS[op])
 
     if not prepared.paths and op not in MEMORY_OPS:
         bump(3, "no target path")
@@ -142,8 +147,8 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
             bump(3, "spans more than one project folder")
 
         depth = len(parts)
-        if op == "create_folder":
-            pass  # a new top-level folder is a new project; deeper folders are inside one
+        if op == "create_folder" or op in PROJECT_OPS:
+            pass  # a new top-level folder / project-scoped operation: the project folder itself is fine
         elif depth < 2:
             bump(3, "outside project folders")
         if op == "modify_file" and tier < 3:

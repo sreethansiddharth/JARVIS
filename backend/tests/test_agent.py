@@ -193,7 +193,8 @@ def test_system_prompt_and_only_read_tools_offered(settings):
     _, tools, system = llm.seen[0]
     assert {t["name"] for t in tools} == {"list_directory", "read_file", "get_current_time", "web_search",
                                           "create_folder", "write_file", "move_path", "rename_path", "delete_path",
-                                          "remember", "forget", "recall"}
+                                          "remember", "forget", "recall", "git_status", "git_init", "git_add", "git_commit",
+                                          "create_project", "draft_report"}
     assert "JARVIS" in system and "never claim" in system.lower()
 
 

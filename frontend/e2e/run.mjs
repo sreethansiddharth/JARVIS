@@ -1,5 +1,6 @@
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -150,6 +151,60 @@ try {
   await page.getByText("I have nothing saved.").waitFor({ timeout: 5000 });
   check("forgotten memory no longer reaches the model", true);
   await page.getByRole("group", { name: "Right panel" }).getByRole("button", { name: "activity" }).click();
+
+  // --- projects + git (v0.7) ---
+  const send = async (text) => {
+    await page.getByLabel("Message").fill(text);
+    await page.getByRole("button", { name: "Send" }).click();
+  };
+  const approveCard = async (hasText) => {
+    const card = page.getByTestId(/approval-/).filter({ hasText });
+    await card.waitFor({ timeout: 8000 });
+    return card;
+  };
+  // The card disappears when the server logs "approved", slightly before the action finishes: poll for results.
+  const until = async (fn, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return true; } catch {} await new Promise((r) => setTimeout(r, 100)); } return false; };
+  const gitOut = (...args) => execFileSync("git", args, { cwd: path.join(WS, "agri-ai"), encoding: "utf8" }).trim();
+  await send("setup project agri-ai");
+  let card = await approveCard("Create project");
+  const nPaths = await card.locator("ul li").count();
+  check("create_project card lists the folder and every file (1 + 6 paths)", nPaths === 7, `${nPaths} paths`);
+  check("create_project card shows a file tree preview", (await card.getByLabel("Preview").textContent()).includes("test_main.py"));
+  check("nothing created before approval", !fs.existsSync(path.join(WS, "agri-ai")));
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await card.waitFor({ state: "detached", timeout: 8000 });
+  await until(() => fs.existsSync(path.join(WS, "agri-ai", "tests", "test_main.py")));
+  const made = fs.readdirSync(path.join(WS, "agri-ai"), { recursive: true }).filter((f) => fs.statSync(path.join(WS, "agri-ai", f)).isFile()).map((f) => f.replaceAll("\\", "/")).sort();
+  check("approval creates exactly the listed files", JSON.stringify(made) === JSON.stringify([".gitignore", "README.md", "requirements.txt", "src/__init__.py", "src/main.py", "tests/test_main.py"]), made.join(","));
+
+  await send("git status agri-ai");
+  await page.getByText(/is_repo.*false/).first().waitFor({ timeout: 8000 });
+  check("git_status runs without approval", (await page.getByTestId(/approval-/).count()) === 0);
+
+  await send("git init agri-ai");
+  card = await approveCard("Initialise a new git repository");
+  check("git init: not run before approval", !fs.existsSync(path.join(WS, "agri-ai", ".git")));
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await card.waitFor({ state: "detached", timeout: 8000 });
+  check("git init ran after its own approval", await until(() => fs.existsSync(path.join(WS, "agri-ai", ".git"))));
+
+  await send("git add agri-ai");
+  card = await approveCard("Stage 6 file");
+  check("git add card lists the files to be staged", (await card.getByLabel("Preview").textContent()).includes("README.md"));
+  check("git add: nothing staged before approval", gitOut("diff", "--cached", "--name-only") === "");
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await card.waitFor({ state: "detached", timeout: 8000 });
+  check("git add staged the files after approval", gitOut("diff", "--cached", "--name-only").split("\n").length === 6);
+
+  await send("git commit agri-ai: abc");
+  await page.getByText(/too short|must be 5-200/).first().waitFor({ timeout: 8000 });
+  check("commit message under 5 characters is rejected (no approval card)", (await page.getByTestId(/approval-/).count()) === 0);
+  await send("git commit agri-ai: Initial commit");
+  card = await approveCard("Commit 6 staged file");
+  check("git commit: not committed before approval", (() => { try { gitOut("rev-parse", "--verify", "HEAD"); return false; } catch { return true; } })());
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await card.waitFor({ state: "detached", timeout: 8000 });
+  check("git commit ran after its own approval", await until(() => gitOut("log", "--format=%s") === "Initial commit"));
 
   // --- PWA ---
   const manifest = await (await fetch(`${URL}/manifest.json`)).json();
