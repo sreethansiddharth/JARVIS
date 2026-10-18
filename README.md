@@ -1,6 +1,6 @@
 # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.8 (Voice)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.9 (Auto-start on Windows)** - starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -62,6 +62,33 @@ To stop sharing: `tailscale serve reset`.
 - **Headers on every response:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy` (own origin only, no inline scripts, WebSocket only to the page's own host), `Permissions-Policy` (microphone only for this origin), `Cache-Control: no-store` on `/api/*`, and HSTS when reached over HTTPS.
 - **CORS:** same-origin only by default (the dashboard needs no CORS). Add other dashboard origins with `JARVIS_ALLOWED_ORIGINS=https://<pc-name>.<tailnet>.ts.net,...`. The WebSocket also checks the browser `Origin` against the host it was reached on; if the phone shows "Connection lost" while pages load, look for `ws_origin_rejected` in the Activity log and add that origin to `JARVIS_ALLOWED_ORIGINS`.
 - **Direct LAN binding (not recommended):** `JARVIS_HOST=0.0.0.0` makes JARVIS listen on every network interface. `backend.run` prints a warning, the activity log records `network_exposure_warning`, and the server refuses to start unless `JARVIS_TOKEN_HASH` is set. Windows Firewall will probably prompt you, and the connection is plain HTTP (no microphone on iPhone).
+
+## Run on startup (v0.9)
+
+JARVIS can start by itself every time you log in to Windows, with no window and no manual step.
+
+**Before you register it:** the virtual environment exists (`.venv`), `.env` has your `JARVIS_TOKEN_HASH`, and `npm run build` has been run in `frontend/` (see Run and Dashboard above).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -StartNow     # create the task and start it now
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister   # stop JARVIS and remove the task
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -DryRun       # show what it would create
+```
+
+No administrator rights or password are needed. Check it worked: open `http://127.0.0.1:5000/api/health` (or the dashboard).
+
+**What the task does**
+
+- A Task Scheduler task named **JARVIS**, trigger **At log on**, running `scripts\start_jarvis.bat` in a hidden window.
+- It runs **in your own session** ("Run only when user is logged on"; the "whether user is logged on or not" option is deliberately off) so it can reach your workspace folder. When you are logged out, JARVIS is not running.
+- **No second copy:** the launcher first checks whether anything is listening on the port (`JARVIS_PORT` from `.env`, default 5000) and exits if so. Running the `.bat` twice is harmless.
+- **Restart after a crash:** if the server exits with an error, the launcher restarts it after 1 minute, up to 3 times (the counter resets if it had been running for 10+ minutes). A normal stop is not restarted. The task also carries Task Scheduler's own "restart on failure: 3 times, 1 minute apart" settings, but I tested that Task Scheduler does **not** act on a non-zero exit code, so the launcher does the real work.
+- **Logs** (`data\logs\`): `server.log` is what the server prints; `launcher.log` records starts, "already running", crashes and restarts. Each rolls over to `.1` at 5 MB.
+- `-Unregister` ends the launcher and the server it started, then removes the task. A server you started by hand in a terminal is left alone.
+
+**Alternative: the Startup folder.** Press Win+R, run `shell:startup`, and drop in a shortcut to `scripts\start_jarvis.bat` (right-click the shortcut -> Properties -> Run: *Minimized*). It starts JARVIS at log on too and the launcher still restarts a crashed server, but a minimized console window stays in your taskbar and there is no Task Scheduler management. Use one method or the other; if you accidentally use both, the port check stops a second copy. To undo, delete the shortcut.
+
+**Test it end to end** (about 3 minutes; uses a throwaway task, refuses to run if something already holds the port, cleans up after itself): `powershell -ExecutionPolicy Bypass -File scripts\test_autostart.ps1`
 
 ## Voice (v0.8)
 
@@ -203,3 +230,6 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Why WAV:** Gemini's documented audio formats do not include WebM (what Chrome records), so the browser always converts to 16 kHz mono WAV before upload (the server also accepts MP3/AAC/OGG/FLAC/MP4 as a fallback).
 - **Speech never starts by itself:** the mic is only opened by a tap, or by a wake event on a device that opted in.
 - **Optional wake-word packages** are in `requirements-voice.txt`, kept out of `requirements.txt` because they add ~150 MB (numpy, scipy, scikit-learn, onnxruntime).
+- **Auto-start decisions (v0.9):** the task runs `powershell.exe -WindowStyle Hidden` around the `.bat` so no console window appears and the exit code is passed through. `-TaskName` exists so tests can use a throwaway task; the default stays `JARVIS`. The launcher uses `pythonw` (no console) and `call`s it so it waits and sees the exit code. Launcher events go to `launcher.log` because the running server holds `server.log` open (a second launcher run could not write to it - found by the integration test).
+- **Crash restart lives in the launcher,** not in Task Scheduler: an experiment with throwaway tasks showed Task Scheduler's "restart on failure" does not fire when the action exits non-zero (exit codes 1 and -1, one run each over 150 s).
+- **Not verified:** an actual Windows log-off/reboot (the sandbox cannot do that here). Verified instead: the task is registered with an At-log-on trigger for your user, starting the registered task brings the server up, and the other behaviours above.
