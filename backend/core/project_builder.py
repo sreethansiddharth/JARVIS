@@ -14,12 +14,29 @@ from ..agents.version_agent import VersionAgent
 from ..tools.git_tools import identity_config, run_git
 from ..tools.projects import _project_root
 from ..tools.registry import ToolError
+from .llm import LLMError
 from .planner import PlanError, Planner, check_project_name, validate_plan
 from .project_runtime import AgentFailed, BuildCancelled, Controller, Runtime
 from .projects import SPEEDS
 
 GITIGNORE = "__pycache__/\n*.pyc\n.pytest_cache/\n.venv/\nnode_modules/\ndist/\n.env\n*.log\n"
 MIN_BUDGET, MAX_BUDGET = 10, 5000
+
+
+class RetryingLLM:
+    """Wraps a model client: waits and retries on rate-limit / overload errors (429, 503) instead of failing the plan."""
+
+    def __init__(self, llm, sleep, delays=(5, 15, 30, 60)) -> None:
+        self.llm, self.sleep, self.delays = llm, sleep, delays
+
+    def generate(self, messages, tools, system):
+        for i in range(len(self.delays) + 1):
+            try:
+                return self.llm.generate(messages, tools, system)
+            except LLMError as e:
+                if e.status not in (429, 503) or i == len(self.delays):
+                    raise
+                self.sleep(self.delays[i])
 
 
 class BuilderError(Exception):
@@ -91,7 +108,7 @@ class ProjectBuilder:
     def _plan_thread(self, pid: str, hint: str | None) -> None:
         p = self._get(pid)
         try:
-            planner = Planner(self.rt.llms["planner"], charge=lambda: self.store.add_calls(pid, 1))
+            planner = Planner(RetryingLLM(self.rt.llms["planner"], self.rt.sleep), charge=lambda: self.store.add_calls(pid, 1))
             plan = planner.make_plan(p["description"], hint)
             _project_root(self.rt.ctx, plan["name"])  # the folder must be free
         except PlanError as e:
@@ -223,6 +240,11 @@ class ProjectBuilder:
 
     def resume(self, pid: str) -> dict:
         p = self._get(pid)
+        if p["status"] == "failed" and p["root"] and self.store.agents(pid):  # retry a stopped build from where it stopped
+            self.store.update(pid, status="building", error=None, paused=False, waiting=None)
+            self.store.log(pid, None, "Retrying the stopped build.")
+            self._spawn(pid, self._build_thread)
+            return self._get(pid)
         if p["status"] not in ("building", "integrating"):
             raise BuilderError("This project is not running.", 409)
         self.store.update(pid, paused=False, waiting=None if p["waiting"] == "paused" else p["waiting"])

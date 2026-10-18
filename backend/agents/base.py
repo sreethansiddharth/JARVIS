@@ -21,7 +21,7 @@ from ..tools.registry import ToolContext, ToolError
 MAX_FIX_ATTEMPTS = 3
 MAX_READ_BYTES = 12_000
 MAX_CHECK_OUTPUT_TO_MODEL = 3000
-LLM_RETRIES = 2
+RATE_LIMIT_WAITS = (5, 15, 30, 60)  # seconds to wait before each retry on 429 / 503
 
 
 class ScopeViolation(Exception):
@@ -131,13 +131,14 @@ class AgentBase:
     # ---------------- model calls ----------------
     def generate(self, messages: list[dict]) -> Any:
         self.ctl.charge_call(self.aid)
-        for attempt in range(LLM_RETRIES + 1):
+        for attempt in range(len(RATE_LIMIT_WAITS) + 1):
             try:
                 return self.llm.generate(messages, self.tool_schemas(), self.system_prompt())
             except LLMError as e:
-                if e.status in (429, 503) and attempt < LLM_RETRIES:
-                    self.log(f"Model error ({e}); retrying.", "warning")
-                    self.rt.sleep(2 * (attempt + 1))
+                if e.status in (429, 503) and attempt < len(RATE_LIMIT_WAITS):
+                    wait = RATE_LIMIT_WAITS[attempt]
+                    self.log(f"Model error ({e}); waiting {wait}s and retrying.", "warning")
+                    self.rt.sleep(wait)
                     self.ctl.checkpoint()
                     continue
                 raise AgentFailed(str(e)) from None

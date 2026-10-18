@@ -347,6 +347,11 @@ function ProjectView({ id, onChanged }: { id: string; onChanged: () => void }) {
           Stopped: {p.error}
         </p>
       )}
+      {p.status === "failed" && p.root && (
+        <button type="button" className={primary} onClick={() => act("resume")}>
+          Retry from where it stopped
+        </button>
+      )}
       {p.status === "planning" && <p className="text-sm">The planner is working on a plan...</p>}
       {p.status === "plan_review" && p.plan && <PlanReview key={JSON.stringify(p.plan).length} p={p} onChanged={changed} />}
       {p.status !== "plan_review" && p.status !== "planning" && (
