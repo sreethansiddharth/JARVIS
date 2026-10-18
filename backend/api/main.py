@@ -18,11 +18,12 @@ from ..core.db import init_db
 from ..core.events import EventHub
 from ..core.llm import GeminiClient
 from ..core.logger import ActivityLogger, Redactor
+from ..memory.store import MemoryStore
 from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, settings as settings_routes
+from .routes import activity, approvals, chat, memories, settings as settings_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
@@ -43,7 +44,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     if llm is None and settings.gemini_api_key and settings.gemini_model:
         llm = GeminiClient(settings.gemini_api_key, settings.gemini_model)
-    ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger)
+    memory = MemoryStore(settings.jarvis_db_path, logger)
+    ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
     registry = build_default_registry(search_fn)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,
@@ -78,6 +80,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.agent = agent
     app.state.approvals = approval_service
     app.state.hub = hub
+    app.state.memory = memory
     app.state.guard = guard or LoginGuard()
     app.state.llm_status = llm_status
     app.state.approval_limiter = RateLimiter(30, 60)
@@ -115,7 +118,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         }
 
     # Everything else under /api requires auth.
-    for r in (activity.router, chat.router, approvals.router, settings_routes.router):
+    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

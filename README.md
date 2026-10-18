@@ -1,6 +1,6 @@
 # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.5 (Remote access)** - installable web UI for chat, approvals, activity and status, usable from your iPhone over Tailscale HTTPS. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.6 (Memory)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -62,6 +62,17 @@ To stop sharing: `tailscale serve reset`.
 - **Headers on every response:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy` (own origin only, no inline scripts, WebSocket only to the page's own host), `Permissions-Policy` (microphone only for this origin), `Cache-Control: no-store` on `/api/*`, and HSTS when reached over HTTPS.
 - **CORS:** same-origin only by default (the dashboard needs no CORS). Add other dashboard origins with `JARVIS_ALLOWED_ORIGINS=https://<pc-name>.<tailnet>.ts.net,...`. The WebSocket also checks the browser `Origin` against the host it was reached on; if the phone shows "Connection lost" while pages load, look for `ws_origin_rejected` in the Activity log and add that origin to `JARVIS_ALLOWED_ORIGINS`.
 - **Direct LAN binding (not recommended):** `JARVIS_HOST=0.0.0.0` makes JARVIS listen on every network interface. `backend.run` prints a warning, the activity log records `network_exposure_warning`, and the server refuses to start unless `JARVIS_TOKEN_HASH` is set. Windows Firewall will probably prompt you, and the connection is plain HTTP (no microphone on iPhone).
+
+## Memory (v0.6)
+
+JARVIS keeps short notes about you (categories: `preference`, `project`, `decision`, `fact`) in the `memories` table.
+
+- **Tools:** `remember(category, content)` and `forget(memory_id)` are write tools: each goes through the approval gate as **Tier 3 / Safe mode** (one approval per memory). `recall(query)` is read-only keyword search (SQLite `LIKE`, plurals folded, best match then newest first).
+- **In every chat turn** the system prompt includes your active memories, newest first, capped at 1,500 characters in total, each with its `#id` so the model can propose `forget`. The block is labelled as data, not instructions.
+- **Secrets are refused**, both when the model proposes `remember` (no approval card is even created) and again inside the store when the action runs: API keys/tokens, passwords ("my password is ..."), card/bank-account numbers, government IDs, emails, phone numbers, medical/financial details, long random-looking strings.
+- **Forget = soft delete:** the row stays (`active = 0`) but is never shown to the model or in the panel again. Forgetting the same text and remembering it again creates a new row.
+- **Dashboard:** a Memory panel (right column on desktop via the Activity/Memory switch; a Memory tab on phones) with search and a two-step "Forget". Deleting there is your own click, so it applies immediately; the agent can never delete without approval.
+- API: `GET /api/memories?q=...`, `DELETE /api/memories/{id}`. Changes are logged (`memory_added`, `memory_forgotten`) and pushed to open dashboards.
 
 ## Chat (v0.2)
 
@@ -132,3 +143,7 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Static serving:** the backend serves `frontend/dist` with an SPA fallback; unknown `/api/*` paths and missing files with an extension return 404 (never `index.html`).- **Tasks panel** = recently decided actions (executed / failed / rejected / expired).
 - **Batch button:** when 2+ Batch-mode actions from one project are pending, the Approvals tab offers one "Approve all" button (uses `/api/approvals/batch/approve`).
 - **Tests on Node 25:** Node's built-in experimental `localStorage` shadows jsdom's, so `tests/setup.ts` installs an in-memory Storage.
+- **Memory sources:** every memory created through the agent has `source = agent` (the agent proposed it and you approved). `source = user` is reserved for memories you create yourself; the dashboard has no "add memory" box yet because the spec only asks for list, search and delete.
+- **Memory restrictions:** contact details (emails, phone numbers) are refused in memories too, the stricter reading of "no sensitive data", so a note like "my mentor's email is ..." cannot be saved.
+- **Memory approvals are always Safe mode** (Tier 3, one at a time) because they write to long-term memory, which the spec lists as Tier 3 territory. Dashboard deletes are direct (not agent actions).
+- **Password-sentence detection** ("my password is ...", "pin = 4821") was added to the shared sensitive-content patterns, so it also affects file-write tiers.

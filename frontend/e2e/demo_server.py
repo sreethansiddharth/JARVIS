@@ -35,6 +35,11 @@ class Demo:
             return LLMResponse(calls=[ToolCall("write_file", {"path": m.group(1), "content": "hello\nworld\n"})])
         if m := re.match(r"delete (\S+)", t):
             return LLMResponse(calls=[ToolCall("delete_path", {"path": m.group(1)})])
+        if m := re.match(r"remember (\w+): (.+)", t):
+            return LLMResponse(calls=[ToolCall("remember", {"category": m.group(1), "content": m.group(2)})])
+        if "what do you remember" in t:
+            notes = [ln for ln in system.splitlines() if ln.startswith("- #")]
+            return LLMResponse(text="I remember: " + " | ".join(notes) if notes else "I have nothing saved.")
         if "list" in t:
             return LLMResponse(calls=[ToolCall("list_directory", {"path": "."})])
         return LLMResponse(text="You said: " + t)

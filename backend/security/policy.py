@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Iterable
 
 MAX_BATCH_ACTIONS = 50
+MEMORY_OPS = ('remember', 'forget')
 
 # ---- sensitive content -----------------------------------------------------------------------
 
@@ -30,6 +31,7 @@ _CONTENT_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("credential", re.compile(
         r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b[\"']?\s*[:=]\s*[\"']?[^\s\"',;]{4,}")),
+    ("credential", re.compile(r"(?i)\b(password|passcode|passwd|pin|secret|otp)(?:\s*[:=]|\s+(?:is|was)\b)\s*[\"']?\S{3,}")),
     ("government id", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),                       # US SSN
     ("government id", re.compile(r"(?<!\d)(?<!\d\s)\d{4}\s\d{4}\s\d{4}(?!\d)(?!\s\d{4})")),             # Aadhaar
     ("government id", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")),                       # Indian PAN
@@ -113,12 +115,14 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
             reasons.append(why)
 
     op = prepared.op
-    if op in ("delete", "move", "rename"):
+    if op in MEMORY_OPS:
+        bump(3, "changes long-term memory")  # memory writes are always Safe mode: one approval each
+    elif op in ("delete", "move", "rename"):
         bump(3, f"{op} of existing data")
     elif op not in ("create_folder", "create_file", "modify_file"):
         bump(3, "unrecognised operation")
 
-    if not prepared.paths:
+    if not prepared.paths and op not in MEMORY_OPS:
         bump(3, "no target path")
 
     for raw in prepared.paths:

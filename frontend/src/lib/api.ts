@@ -65,6 +65,14 @@ export interface ToolCallInfo {
   error?: string | null;
   action_id?: string;
 }
+export interface Memory {
+  id: number;
+  created_at: string;
+  category: "preference" | "project" | "decision" | "fact";
+  content: string;
+  source: "user" | "agent";
+  active: boolean;
+}
 export interface StatusInfo {
   status: string;
   version: string;
@@ -147,6 +155,9 @@ export const api = {
       body: JSON.stringify({ ids }),
     }),
   activity: (limit = 200) => request<{ entries: ActivityEntry[] }>(`/api/activity?limit=${limit}`),
+  memories: (q?: string) =>
+    request<{ memories: Memory[] }>(`/api/memories${q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
+  forgetMemory: (id: number) => request<{ memory: Memory }>(`/api/memories/${id}`, { method: "DELETE" }),
   sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
   addSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "POST", body: JSON.stringify({ path }) }),

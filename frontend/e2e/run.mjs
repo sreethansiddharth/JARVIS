@@ -112,6 +112,45 @@ try {
   await page.getByText("Executed: DELETE file", { exact: false }).first().waitFor({ timeout: 5000 });
   check("delete executed after exact name", !fs.existsSync(path.join(WS, "existing-project", "victim.txt")));
 
+  // --- memory (v0.6) ---
+  const authH = { Authorization: `Bearer ${TOKEN}` };
+  const memCount = async () => (await (await fetch(`${URL}/api/memories`, { headers: authH })).json()).memories.length;
+  await page.getByLabel("Message").fill("remember project: my projects go in agent-workspace/projects");
+  await page.getByRole("button", { name: "Send" }).click();
+  const memCard = page.getByTestId(/approval-/).filter({ hasText: "Remember (project)" });
+  await memCard.waitFor({ timeout: 5000 });
+  const cardText = await memCard.textContent();
+  check("remember proposes a Tier 3 / Safe mode approval", cardText.includes("Tier 3") && cardText.includes("Safe mode"));
+  check("nothing stored before approval", (await memCount()) === 0);
+  await memCard.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("group", { name: "Right panel" }).getByRole("button", { name: "memory" }).click();
+  const mp = page.getByRole("region", { name: "Memory" });
+  await mp.getByText("my projects go in agent-workspace/projects").waitFor({ timeout: 5000 });
+  check("approved memory appears in the Memory panel live", (await memCount()) === 1);
+  await page.getByLabel("Message").fill("what do you remember");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/I remember:.*agent-workspace\/projects/).waitFor({ timeout: 5000 });
+  check("model sees the memory in its system prompt", true);
+  await mp.getByLabel("Search memories").fill("zzzz");
+  await mp.getByText("No memories match.").waitFor({ timeout: 5000 });
+  await mp.getByLabel("Search memories").fill("project");
+  await mp.getByText("my projects go in agent-workspace/projects").waitFor({ timeout: 5000 });
+  await mp.getByLabel("Search memories").fill("");
+  check("memory search works", true);
+  await page.getByLabel("Message").fill("remember fact: my password is hunter2");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("can't store that", { exact: false }).first().waitFor({ timeout: 5000 });
+  check("secret memory refused, no approval card created", (await page.getByTestId(/approval-/).filter({ hasText: "Remember (fact)" }).count()) === 0 && (await memCount()) === 1);
+  await mp.getByLabel(/Forget memory/).first().click();
+  await mp.getByRole("button", { name: "Confirm forget" }).click();
+  await mp.getByText("Nothing remembered yet", { exact: false }).waitFor({ timeout: 5000 });
+  check("forget (soft delete) reflected immediately in the panel", (await memCount()) === 0);
+  await page.getByLabel("Message").fill("what do you remember");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("I have nothing saved.").waitFor({ timeout: 5000 });
+  check("forgotten memory no longer reaches the model", true);
+  await page.getByRole("group", { name: "Right panel" }).getByRole("button", { name: "activity" }).click();
+
   // --- PWA ---
   const manifest = await (await fetch(`${URL}/manifest.json`)).json();
   check("manifest: name JARVIS, standalone, dark theme", manifest.name === "JARVIS" && manifest.display === "standalone" && manifest.theme_color === "#050b16");
@@ -167,6 +206,10 @@ try {
   await nav.getByRole("button", { name: /activity/i }).click();
   await m.getByRole("region", { name: "Status" }).waitFor();
   check("mobile: activity tab shows status card", true);
+  await nav.getByRole("button", { name: /memory/i }).click();
+  await m.getByRole("region", { name: "Memory" }).waitFor();
+  check("mobile: Memory tab works, no horizontal overflow", !(await m.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)));
+  await m.screenshot({ path: path.join(STATE, "mobile-memory.png") });
   await m.screenshot({ path: path.join(STATE, "mobile-activity.png") });
   await nav.getByRole("button", { name: /approvals/i }).click();
   await m.screenshot({ path: path.join(STATE, "mobile-approvals.png") });

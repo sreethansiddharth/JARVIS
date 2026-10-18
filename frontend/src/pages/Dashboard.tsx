@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ActivityLog from "../components/ActivityLog";
 import ApprovalPanel from "../components/ApprovalPanel";
 import ChatPanel from "../components/ChatPanel";
+import MemoryPanel from "../components/MemoryPanel";
 import StatusCard from "../components/StatusCard";
 import TasksPanel from "../components/TasksPanel";
 import {
@@ -15,7 +16,7 @@ import {
 } from "../lib/api";
 import { ReconnectingSocket, wsUrl, type WsEvent } from "../lib/ws";
 
-type Tab = "chat" | "approvals" | "activity";
+type Tab = "chat" | "approvals" | "activity" | "memory";
 type WsState = "connecting" | "up" | "down";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
@@ -32,6 +33,8 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [ws, setWs] = useState<WsState>("connecting");
+  const [side, setSide] = useState<"activity" | "memory">("activity"); // desktop: bottom of the right column
+  const [memVersion, setMemVersion] = useState(0);
   const mounted = useRef(true);
 
   const refreshApprovals = useCallback(async () => {
@@ -100,6 +103,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
             if (!mounted.current) return;
             if (e.type === "activity") {
               setActivity((a) => [e.entry, ...a].slice(0, 500));
+              if (e.entry.type.startsWith("memory_")) setMemVersion((v) => v + 1);
               if (e.entry.type.startsWith("action_")) {
                 refreshApprovals();
                 refreshStatus();
@@ -216,17 +220,38 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
         <div className={`${show("activity")} min-h-0 flex-col gap-4`}>
           <StatusCard status={status} connected={ws === "up"} />
           <TasksPanel tasks={tasks} />
-          <div className="min-h-0 flex-1">
+          <div className="hidden gap-2 md:flex" role="group" aria-label="Right panel">
+            {(["activity", "memory"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setSide(v)}
+                aria-pressed={side === v}
+                className={`min-h-10 flex-1 rounded-lg border text-sm font-semibold capitalize ${
+                  side === v ? "border-accent bg-accent/15 text-accent" : "border-line text-muted"
+                }`}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+          <div className={`min-h-0 flex-1 ${side === "memory" ? "md:hidden" : ""}`}>
             <ActivityLog entries={activity} />
           </div>
+          <div className={`hidden min-h-0 flex-1 ${side === "memory" ? "md:block" : ""}`}>
+            <MemoryPanel version={memVersion} onChanged={() => setMemVersion((v) => v + 1)} />
+          </div>
+        </div>
+        <div className={`${tab === "memory" ? "flex" : "hidden"} min-h-0 flex-col md:hidden`}>
+          <MemoryPanel version={memVersion} onChanged={() => setMemVersion((v) => v + 1)} />
         </div>
       </main>
 
       <nav
-        className="grid grid-cols-3 border-t border-line bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="grid grid-cols-4 border-t border-line bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
         aria-label="Sections"
       >
-        {(["chat", "approvals", "activity"] as Tab[]).map((t) => (
+        {(["chat", "approvals", "activity", "memory"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"

@@ -192,7 +192,8 @@ def test_system_prompt_and_only_read_tools_offered(settings):
         c.post("/api/chat", json={"message": "hi"}, headers=H)
     _, tools, system = llm.seen[0]
     assert {t["name"] for t in tools} == {"list_directory", "read_file", "get_current_time", "web_search",
-                                          "create_folder", "write_file", "move_path", "rename_path", "delete_path"}
+                                          "create_folder", "write_file", "move_path", "rename_path", "delete_path",
+                                          "remember", "forget", "recall"}
     assert "JARVIS" in system and "never claim" in system.lower()
 
 

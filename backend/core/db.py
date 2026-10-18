@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS sensitive_folders (
     path TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('preference','project','decision','fact')),
+    content TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('user','agent')),
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(active, id);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
