@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -23,7 +25,10 @@ def chat(body: ChatIn, request: Request):
     except Exception as e:  # noqa: BLE001
         request.app.state.logger.log("chat_error", "Unexpected chat failure", error=type(e).__name__)
         raise HTTPException(500, "Something went wrong handling that message. Check the activity log.") from None
-    return {"reply": result.reply, "tool_calls": result.tool_calls, "hit_limit": result.hit_limit}
+    reply_id = uuid.uuid4().hex
+    request.app.state.hub.publish({"type": "chat", "role": "assistant", "id": reply_id, "content": result.reply,
+                                   "tool_calls": result.tool_calls, "origin": "chat"})
+    return {"reply": result.reply, "reply_id": reply_id, "tool_calls": result.tool_calls, "hit_limit": result.hit_limit}
 
 
 @router.get("/chat/history")

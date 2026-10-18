@@ -63,7 +63,12 @@ class ActivityLogger:
         self.db_path = db_path
         self.redactor = redactor or Redactor()
         self._lock = threading.Lock()
+        self._listeners: list = []
         self.log_dir.mkdir(parents=True, exist_ok=True)
+
+    def add_listener(self, fn) -> None:
+        """fn(entry) is called after each entry is written (already redacted). Errors are swallowed."""
+        self._listeners.append(fn)
 
     def log(self, type: str, message: str, **data: Any) -> dict:
         now = datetime.now(timezone.utc)
@@ -83,6 +88,11 @@ class ActivityLogger:
                     "INSERT INTO activity_log (ts, type, message, data) VALUES (?,?,?,?)",
                     (entry["ts"], entry["type"], entry["message"], json.dumps(entry["data"], default=str)),
                 )
+        for fn in self._listeners:
+            try:
+                fn(entry)
+            except Exception:  # noqa: BLE001 - a broken listener must never break logging
+                pass
         return entry
 
     def recent(self, limit: int = 100, type: str | None = None) -> list[dict]:

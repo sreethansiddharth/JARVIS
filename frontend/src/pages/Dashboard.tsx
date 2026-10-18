@@ -1,0 +1,227 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import ActivityLog from "../components/ActivityLog";
+import ApprovalPanel from "../components/ApprovalPanel";
+import ChatPanel from "../components/ChatPanel";
+import StatusCard from "../components/StatusCard";
+import TasksPanel from "../components/TasksPanel";
+import {
+  api,
+  getToken,
+  type ActivityEntry,
+  type Approval,
+  type ChatMessage,
+  type StatusInfo,
+  type ToolCallInfo,
+} from "../lib/api";
+import { ReconnectingSocket, wsUrl, type WsEvent } from "../lib/ws";
+
+type Tab = "chat" | "approvals" | "activity";
+type WsState = "connecting" | "up" | "down";
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
+
+export default function Dashboard({ onSettings, onLogout }: { onSettings: () => void; onLogout: () => void }) {
+  const [tab, setTab] = useState<Tab>("chat");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [tasks, setTasks] = useState<Approval[]>([]);
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [status, setStatus] = useState<StatusInfo | null>(null);
+  const [ws, setWs] = useState<WsState>("connecting");
+  const mounted = useRef(true);
+
+  const refreshApprovals = useCallback(async () => {
+    try {
+      const [p, d] = await Promise.all([api.approvals(), api.recentDecided()]);
+      if (!mounted.current) return;
+      setApprovals(p.approvals ?? []);
+      setTasks((d.approvals ?? []).filter((a) => a.status !== "pending"));
+    } catch {
+      /* transient; the next event or reconnect refreshes */
+    }
+  }, []);
+  const refreshStatus = useCallback(() => {
+    api.status().then((s) => mounted.current && setStatus(s)).catch(() => mounted.current && setStatus(null));
+  }, []);
+  const refreshActivity = useCallback(() => {
+    api.activity().then((r) => mounted.current && setActivity(r.entries ?? [])).catch(() => {});
+  }, []);
+  const refreshAll = useCallback(() => {
+    refreshApprovals();
+    refreshStatus();
+    refreshActivity();
+  }, [refreshApprovals, refreshStatus, refreshActivity]);
+
+  // The same reply can arrive twice (WebSocket push and HTTP response); the id makes it idempotent.
+  const pushAssistant = (content: string, id?: string | null, tool_calls?: ToolCallInfo[]) =>
+    setMessages((m) => {
+      const i = id ? m.findIndex((x) => x.id === id) : -1;
+      if (i >= 0) {
+        const next = [...m];
+        next[i] = { ...next[i], tool_calls: tool_calls ?? next[i].tool_calls };
+        return next;
+      }
+      return [...m, { id: id ?? undefined, role: "assistant", content, tool_calls }];
+    });
+
+  useEffect(() => {
+    mounted.current = true;
+    api.history().then((r) => mounted.current && setMessages(r.messages ?? [])).catch(() => {});
+    refreshAll();
+    const poll = setInterval(refreshStatus, 30000);
+
+    const socket = new ReconnectingSocket({
+      url: wsUrl(),
+      getToken,
+      onStatus: (up) => {
+        if (!mounted.current) return;
+        setWs(up ? "up" : "down");
+        if (up) refreshAll(); // catch up on anything missed while offline
+      },
+      onEvent: (e: WsEvent) => {
+        if (!mounted.current) return;
+        if (e.type === "activity") {
+          setActivity((a) => [e.entry, ...a].slice(0, 500));
+          if (e.entry.type.startsWith("action_")) {
+            refreshApprovals();
+            refreshStatus();
+          }
+        } else if (e.type === "approvals_changed") {
+          refreshApprovals();
+          refreshStatus();
+        } else if (e.type === "chat") {
+          pushAssistant(e.content, e.id, e.tool_calls);
+        }
+      },
+    });
+    socket.start();
+    return () => {
+      mounted.current = false;
+      clearInterval(poll);
+      socket.stop();
+    };
+  }, [refreshAll, refreshApprovals, refreshStatus]);
+
+  // Pending count in the browser tab title.
+  useEffect(() => {
+    document.title = approvals.length > 0 ? `(${approvals.length}) JARVIS` : "JARVIS";
+  }, [approvals.length]);
+
+  const send = async (text: string) => {
+    setChatError(null);
+    setMessages((m) => [...m, { role: "user", content: text }]);
+    setChatLoading(true);
+    try {
+      const r = await api.chat(text);
+      pushAssistant(r.reply, r.reply_id, r.tool_calls);
+    } catch (e) {
+      setChatError(msg(e));
+    } finally {
+      setChatLoading(false);
+      refreshApprovals();
+      refreshStatus();
+    }
+  };
+
+  const withBusy = async (
+    ids: string[],
+    fn: () => Promise<{ assistant_reply: string | null; assistant_reply_id: string | null }>,
+  ) => {
+    setApprovalError(null);
+    setBusy((b) => new Set([...b, ...ids]));
+    try {
+      const r = await fn();
+      if (r.assistant_reply) pushAssistant(r.assistant_reply, r.assistant_reply_id);
+    } catch (e) {
+      setApprovalError(msg(e));
+    } finally {
+      setBusy((b) => {
+        const n = new Set(b);
+        ids.forEach((i) => n.delete(i));
+        return n;
+      });
+      refreshApprovals();
+      refreshStatus();
+    }
+  };
+
+  const pending = approvals.length;
+  const show = (t: Tab) => (tab === t ? "flex" : "hidden") + " md:flex";
+
+  return (
+    <div className="flex h-dvh flex-col">
+      <header className="flex items-center justify-between border-b border-line bg-panel px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <div className="flex items-center gap-2">
+          <span className={`h-2.5 w-2.5 rounded-full ${ws === "up" ? "bg-ok" : ws === "down" ? "bg-danger" : "bg-warn"}`} aria-hidden />
+          <h1 className="text-base font-bold tracking-[0.25em] text-accent">JARVIS</h1>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" onClick={onSettings} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+            Settings
+          </button>
+          <button type="button" onClick={onLogout} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+            Log out
+          </button>
+        </div>
+      </header>
+
+      {ws === "down" && (
+        <div role="alert" className="bg-danger/15 px-4 py-2 text-center text-sm font-medium text-danger">
+          Connection lost - reconnecting...
+        </div>
+      )}
+
+      <main className="grid min-h-0 flex-1 gap-4 p-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <div className={`${show("chat")} min-h-0 flex-col`}>
+          <ChatPanel messages={messages} loading={chatLoading} error={chatError} onSend={send} />
+        </div>
+        <div className={`${show("approvals")} min-h-0 flex-col overflow-y-auto`}>
+          <ApprovalPanel
+            approvals={approvals}
+            busy={busy}
+            error={approvalError}
+            onApprove={(id, name) => withBusy([id], () => api.approve(id, name))}
+            onReject={(id) => withBusy([id], () => api.reject(id))}
+            onApproveBatch={(ids) => withBusy(ids, () => api.approveBatch(ids))}
+          />
+        </div>
+        <div className={`${show("activity")} min-h-0 flex-col gap-4`}>
+          <StatusCard status={status} connected={ws === "up"} />
+          <TasksPanel tasks={tasks} />
+          <div className="min-h-0 flex-1">
+            <ActivityLog entries={activity} />
+          </div>
+        </div>
+      </main>
+
+      <nav
+        className="grid grid-cols-3 border-t border-line bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+        aria-label="Sections"
+      >
+        {(["chat", "approvals", "activity"] as Tab[]).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            aria-current={tab === t ? "page" : undefined}
+            className={`relative min-h-14 text-sm font-semibold capitalize ${tab === t ? "text-accent" : "text-muted"}`}
+          >
+            {t}
+            {t === "approvals" && pending > 0 && (
+              <span
+                aria-label={`${pending} pending`}
+                className="absolute right-[22%] top-2 min-w-5 rounded-full bg-warn px-1.5 text-center text-xs font-bold text-bg"
+              >
+                {pending}
+              </span>
+            )}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}

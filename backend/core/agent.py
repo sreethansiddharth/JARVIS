@@ -49,12 +49,14 @@ class TurnResult:
 
 
 class Agent:
-    def __init__(self, llm: LLMClient, registry: ToolRegistry, ctx: ToolContext, db_path, approvals=None) -> None:
+    def __init__(self, llm: LLMClient, registry: ToolRegistry, ctx: ToolContext, db_path, approvals=None,
+                 status_cb=None) -> None:
         self.llm = llm
         self.registry = registry
         self.ctx = ctx
         self.db_path = db_path
         self.approvals = approvals
+        self.status_cb = status_cb  # called with True/False after each model call (feeds the status card)
 
     # ---- persistence ----
     def _save(self, role: str, content: str) -> None:
@@ -70,6 +72,13 @@ class Agent:
                 "SELECT role, content, created_at FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def _report(self, ok: bool) -> None:
+        if self.status_cb:
+            try:
+                self.status_cb(ok)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---- dispatch ----
     def _dispatch(self, name: str, args) -> dict:
@@ -105,7 +114,12 @@ class Agent:
         n_calls = 0
 
         while True:
-            resp = self.llm.generate(messages, tool_schemas, SYSTEM_PROMPT)
+            try:
+                resp = self.llm.generate(messages, tool_schemas, SYSTEM_PROMPT)
+            except LLMError as e:
+                self._report(e.status == 429)  # rate-limited still means reachable
+                raise
+            self._report(True)
             if not resp.calls:
                 reply = resp.text.strip() or "(No reply.)"
                 self._save("assistant", reply)

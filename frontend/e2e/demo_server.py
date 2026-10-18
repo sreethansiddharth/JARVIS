@@ -1,0 +1,53 @@
+"""Demo server for browser e2e: the real app with a scripted fake model (no Gemini key needed)."""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1])          # project root
+STATE = Path(sys.argv[2])         # temp dir for workspace/db/logs
+PORT = int(sys.argv[3])
+TOKEN = "e2e-token-0123456789"
+sys.path.insert(0, str(ROOT))
+
+import uvicorn  # noqa: E402
+
+from backend.api.auth import hash_token  # noqa: E402
+from backend.api.main import create_app  # noqa: E402
+from backend.core.config import Settings  # noqa: E402
+from backend.core.llm import LLMResponse, ToolCall  # noqa: E402
+
+
+class Demo:
+    def generate(self, messages, tools, system):
+        last = messages[-1]
+        if last["role"] == "tool":
+            r = last["result"]
+            if r.get("status") == "awaiting_approval":
+                return LLMResponse(text="I've proposed: " + r["summary"] + " Nothing changes until you approve.")
+            return LLMResponse(text="Result: " + json.dumps(r)[:300])
+        t = last["text"]
+        if t.startswith("[System notice]"):
+            return LLMResponse(text="Noted - " + ("that is done." if "executed" in t else "understood."))
+        if m := re.match(r"make folder (\S+)", t):
+            return LLMResponse(calls=[ToolCall("create_folder", {"path": m.group(1)})])
+        if m := re.match(r"write (\S+)", t):
+            return LLMResponse(calls=[ToolCall("write_file", {"path": m.group(1), "content": "hello\nworld\n"})])
+        if m := re.match(r"delete (\S+)", t):
+            return LLMResponse(calls=[ToolCall("delete_path", {"path": m.group(1)})])
+        if "list" in t:
+            return LLMResponse(calls=[ToolCall("list_directory", {"path": "."})])
+        return LLMResponse(text="You said: " + t)
+
+
+settings = Settings(
+    _env_file=None,
+    jarvis_token_hash=hash_token(TOKEN),
+    jarvis_workspace=STATE / "workspace",
+    jarvis_log_dir=STATE / "logs",
+    jarvis_db_path=STATE / "jarvis.db",
+    jarvis_port=PORT,
+    gemini_api_key="x" * 20,
+    gemini_model="demo",
+)
+uvicorn.run(create_app(settings, llm=Demo()), host="127.0.0.1", port=PORT, log_level="warning")

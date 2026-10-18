@@ -1,0 +1,26 @@
+import { useEffect, useState } from "react";
+import { clearToken, getToken } from "./lib/api";
+import Dashboard from "./pages/Dashboard";
+import Login from "./pages/Login";
+import Settings from "./pages/Settings";
+
+export default function App() {
+  const [authed, setAuthed] = useState<boolean>(() => !!getToken());
+  const [page, setPage] = useState<"dashboard" | "settings">("dashboard");
+
+  const logout = () => {
+    clearToken();
+    setAuthed(false);
+    setPage("dashboard");
+  };
+
+  // Any 401 from the API means the stored token is no longer valid.
+  useEffect(() => {
+    window.addEventListener("jarvis:unauthorized", logout);
+    return () => window.removeEventListener("jarvis:unauthorized", logout);
+  }, []);
+
+  if (!authed) return <Login onLoggedIn={() => setAuthed(true)} />;
+  if (page === "settings") return <Settings onBack={() => setPage("dashboard")} onLogout={logout} />;
+  return <Dashboard onSettings={() => setPage("settings")} onLogout={logout} />;
+}

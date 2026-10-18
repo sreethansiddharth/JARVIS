@@ -1,0 +1,146 @@
+// API client. The token lives in localStorage and is sent as a bearer token.
+
+const TOKEN_KEY = "jarvis_token";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token.trim());
+}
+export function clearToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable: nothing to clear */
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface Approval {
+  id: string;
+  created_at: string;
+  expires_at: string;
+  tool: string;
+  risk: "write" | "dangerous";
+  arguments: Record<string, unknown>;
+  summary: string;
+  paths: string[];
+  preview: string | null;
+  tier: 1 | 2 | 3;
+  mode: "batch" | "safe";
+  project: string | null;
+  status: "pending" | "approved" | "rejected" | "executed" | "failed" | "expired";
+  result: { ok?: boolean; error?: string } | null;
+  requires_confirmation: boolean;
+  confirm_target: string | null;
+}
+export interface ActivityEntry {
+  ts: string;
+  type: string;
+  message: string;
+  data: Record<string, unknown>;
+}
+export interface ChatMessage {
+  id?: string;
+  role: "user" | "assistant" | "event";
+  content: string;
+  created_at?: string;
+  tool_calls?: ToolCallInfo[];
+}
+export interface ToolCallInfo {
+  name: string;
+  ok: boolean;
+  error?: string | null;
+  action_id?: string;
+}
+export interface StatusInfo {
+  status: string;
+  version: string;
+  uptime_seconds: number;
+  pending_approvals: number;
+  gemini: { configured: boolean; reachable: boolean | null; last_check: string | null };
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers });
+  } catch {
+    throw new ApiError("Cannot reach the JARVIS server.", 0);
+  }
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("jarvis:unauthorized"));
+    throw new ApiError("Invalid or missing token.", 401);
+  }
+  const text = await res.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    /* non-JSON body */
+  }
+  if (!res.ok) {
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    throw new ApiError(typeof detail === "string" ? detail : `Request failed (${res.status}).`, res.status);
+  }
+  return body as T;
+}
+
+/** Checks a token against the server WITHOUT storing it. Resolves true if accepted. */
+export async function verifyToken(token: string): Promise<boolean> {
+  try {
+    const res = await fetch("/api/activity?limit=1", { headers: { Authorization: `Bearer ${token.trim()}` } });
+    if (res.status === 401) return false;
+    if (!res.ok) throw new ApiError(`Server returned ${res.status}.`, res.status);
+    return true;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError("Cannot reach the JARVIS server.", 0);
+  }
+}
+
+export const api = {
+  status: () => request<StatusInfo>("/api/status"),
+  history: () => request<{ messages: ChatMessage[] }>("/api/chat/history?limit=100"),
+  chat: (message: string) =>
+    request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean }>("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  approvals: () => request<{ approvals: Approval[] }>("/api/approvals?status=pending"),
+  recentDecided: () => request<{ approvals: Approval[] }>("/api/approvals?status="),
+  approve: (id: string, confirm_name?: string) =>
+    request<{ approval: Approval; assistant_reply: string | null; assistant_reply_id: string | null }>(`/api/approvals/${id}/approve`, {
+      method: "POST",
+      body: JSON.stringify(confirm_name === undefined ? {} : { confirm_name }),
+    }),
+  reject: (id: string) =>
+    request<{ approval: Approval; assistant_reply: string | null; assistant_reply_id: string | null }>(`/api/approvals/${id}/reject`, { method: "POST" }),
+  approveBatch: (ids: string[]) =>
+    request<{ approvals: Approval[]; assistant_reply: string | null; assistant_reply_id: string | null }>("/api/approvals/batch/approve", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  activity: (limit = 200) => request<{ entries: ActivityEntry[] }>(`/api/activity?limit=${limit}`),
+  sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
+  addSensitiveFolder: (path: string) =>
+    request<{ folder: string }>("/api/settings/sensitive-folders", { method: "POST", body: JSON.stringify({ path }) }),
+  removeSensitiveFolder: (path: string) =>
+    request<{ folder: string }>("/api/settings/sensitive-folders", { method: "DELETE", body: JSON.stringify({ path }) }),
+};

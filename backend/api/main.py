@@ -1,24 +1,32 @@
 """FastAPI app factory. Run from the project root: uvicorn backend.api.main:app --port 5000"""
 from __future__ import annotations
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
-from ..core.config import VERSION, Settings, load_settings_or_exit
-from ..core.db import init_db
-from ..core.logger import ActivityLogger, Redactor
-from .auth import require_auth
 from ..core.agent import Agent
 from ..core.approvals import ApprovalService
-from .ratelimit import RateLimiter
+from ..core.config import PROJECT_ROOT, VERSION, Settings, load_settings_or_exit
+from ..core.db import init_db
+from ..core.events import EventHub
 from ..core.llm import GeminiClient
+from ..core.logger import ActivityLogger, Redactor
 from ..tools.registry import ToolContext, build_default_registry
+from .auth import require_auth, token_matches
+from .ratelimit import RateLimiter
 from .routes import activity, approvals, chat, settings as settings_routes
 
+DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
+WS_AUTH_TIMEOUT_SECONDS = 5
 
-def create_app(settings: Settings | None = None, llm=None, search_fn=None) -> FastAPI:
+
+def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -27,6 +35,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None) -> Fa
     redactor.add_secret(settings.gemini_api_key)
     redactor.add_secret(settings.jarvis_token_hash)
     logger = ActivityLogger(settings.jarvis_log_dir, settings.jarvis_db_path, redactor)
+    hub = EventHub()
+    logger.add_listener(lambda entry: hub.publish({"type": "activity", "entry": entry}))
 
     if llm is None and settings.gemini_api_key and settings.gemini_model:
         llm = GeminiClient(settings.gemini_api_key, settings.gemini_model)
@@ -37,12 +47,22 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None) -> Fa
         protected_roots=[settings.jarvis_db_path.parent, settings.jarvis_log_dir],
     )
     approval_service.expire_stale()
-    agent = Agent(llm, registry, ctx, settings.jarvis_db_path, approval_service) if llm else None
+
+    llm_status: dict = {"reachable": None, "last_check": None}
+
+    def record_llm(ok: bool) -> None:
+        llm_status["reachable"] = ok
+        llm_status["last_check"] = datetime.now(timezone.utc).isoformat()
+
+    agent = (Agent(llm, registry, ctx, settings.jarvis_db_path, approval_service, status_cb=record_llm)
+             if llm else None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        hub.bind(asyncio.get_running_loop())
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
-                   port=settings.jarvis_port, gemini_configured=agent is not None, workspace=str(settings.jarvis_workspace))
+                   port=settings.jarvis_port, gemini_configured=agent is not None,
+                   workspace=str(settings.jarvis_workspace))
         yield
         logger.log("shutdown", "JARVIS stopped")
 
@@ -51,19 +71,89 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None) -> Fa
     app.state.logger = logger
     app.state.agent = agent
     app.state.approvals = approval_service
+    app.state.hub = hub
+    app.state.llm_status = llm_status
     app.state.approval_limiter = RateLimiter(30, 60)
     app.state.started_at = time.monotonic()
 
+    def uptime() -> float:
+        return round(time.monotonic() - app.state.started_at, 1)
+
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": VERSION, "uptime_seconds": round(time.monotonic() - app.state.started_at, 1)}
+        return {"status": "ok", "version": VERSION, "uptime_seconds": uptime()}
+
+    @app.get("/api/status", dependencies=[Depends(require_auth)])
+    def status():
+        return {
+            "status": "ok", "version": VERSION, "uptime_seconds": uptime(),
+            "pending_approvals": len(approval_service.list("pending")),
+            "gemini": {"configured": agent is not None, **llm_status},
+        }
 
     # Everything else under /api requires auth.
-    app.include_router(activity.router, prefix="/api", dependencies=[Depends(require_auth)])
-    app.include_router(chat.router, prefix="/api", dependencies=[Depends(require_auth)])
-    app.include_router(approvals.router, prefix="/api", dependencies=[Depends(require_auth)])
-    app.include_router(settings_routes.router, prefix="/api", dependencies=[Depends(require_auth)])
+    for r in (activity.router, chat.router, approvals.router, settings_routes.router):
+        app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
+
+    @app.websocket("/ws")
+    async def ws_endpoint(ws: WebSocket):
+        """Live events. Auth is the first message ({"type":"auth","token":...}) so the token never appears in a URL."""
+        await ws.accept()
+        ok = False
+        try:
+            first = await asyncio.wait_for(ws.receive_json(), timeout=WS_AUTH_TIMEOUT_SECONDS)
+            ok = (isinstance(first, dict) and first.get("type") == "auth" and isinstance(first.get("token"), str)
+                  and token_matches(first["token"], settings.jarvis_token_hash))
+        except Exception:  # noqa: BLE001 - timeout, bad JSON, disconnect: all mean "not authenticated"
+            ok = False
+        if not ok:
+            logger.log("auth_failed", "Rejected WebSocket connection", path="/ws")
+            try:
+                await ws.close(code=4401)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        queue = hub.subscribe()
+
+        async def pump():
+            while True:
+                await ws.send_json(await queue.get())
+
+        pump_task = asyncio.create_task(pump())
+        try:
+            await ws.send_json({"type": "ready"})
+            while True:
+                await ws.receive_text()  # clients send nothing after auth; this detects disconnects
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            pump_task.cancel()
+            hub.unsubscribe(queue)
+
+    _mount_frontend(app, frontend_dist if frontend_dist is not None else DEFAULT_DIST)
     return app
+
+
+def _mount_frontend(app: FastAPI, dist: Path) -> None:
+    """Serve the built React app (with SPA fallback). Registered last so /api and /ws always win."""
+    index = dist / "index.html"
+    if not index.is_file():
+        return
+    root = dist.resolve()
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def frontend(full_path: str):
+        if full_path == "api" or full_path.startswith("api/") or full_path == "ws" or full_path.startswith("ws/"):
+            raise HTTPException(404, "Not found.")
+        target = (root / full_path).resolve() if full_path else index
+        if full_path and target.is_file() and root in target.parents:
+            headers = ({"Cache-Control": "no-cache"} if full_path in ("sw.js", "manifest.json")
+                       else {"Cache-Control": "public, max-age=31536000, immutable"} if full_path.startswith("assets/")
+                       else {})
+            return FileResponse(target, headers=headers)
+        if full_path and "." in full_path.rsplit("/", 1)[-1]:
+            raise HTTPException(404, "Not found.")  # a missing asset must not be answered with index.html
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 app = create_app()

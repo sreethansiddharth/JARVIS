@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+/* Design tokens: deep navy/black surfaces, cyan accent. */
+@theme {
+  --color-bg: #050b16;
+  --color-panel: #0a1424;
+  --color-panel-2: #0f1c32;
+  --color-line: #17304d;
+  --color-ink: #dbe9f7;
+  --color-muted: #7f97b2;
+  --color-accent: #22d3ee;
+  --color-accent-dim: #0e7490;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-danger: #f87171;
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
