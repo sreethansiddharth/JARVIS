@@ -40,6 +40,9 @@ class Demo:
         if "what do you remember" in t:
             notes = [ln for ln in system.splitlines() if ln.startswith("- #")]
             return LLMResponse(text="I remember: " + " | ".join(notes) if notes else "I have nothing saved.")
+        if t == "trigger wake":
+            app.state.hub.publish({"type": "wake"})  # what the real wake-word service would publish
+            return LLMResponse(text="wake sent")
         if m := re.match(r"setup project (\S+)", t):
             return LLMResponse(calls=[ToolCall("create_project", {"name": m.group(1), "template": "python-basic"})])
         if m := re.match(r"git status (\S+)", t):
@@ -55,6 +58,14 @@ class Demo:
         return LLMResponse(text="You said: " + t)
 
 
+class FakeSTT:
+    """Stands in for Gemini transcription and records what the browser uploaded."""
+
+    def transcribe(self, audio, mime):
+        (STATE / "stt_calls.json").write_text(json.dumps({"mime": mime, "bytes": len(audio), "riff": audio[:4] == b"RIFF"}))
+        return "hello from voice"
+
+
 settings = Settings(
     _env_file=None,
     jarvis_token_hash=hash_token(TOKEN),
@@ -65,4 +76,5 @@ settings = Settings(
     gemini_api_key="x" * 20,
     gemini_model="demo",
 )
-uvicorn.run(create_app(settings, llm=Demo()), host="127.0.0.1", port=PORT, log_level="warning")
+app = create_app(settings, llm=Demo(), transcriber=FakeSTT())
+uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

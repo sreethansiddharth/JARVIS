@@ -45,7 +45,11 @@ const stopServer = () =>
   });
 
 await startServer();
-const browser = await chromium.launch({ channel: "msedge", headless: true });
+const browser = await chromium.launch({
+  channel: "msedge",
+  headless: true,
+  args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"], // a fake microphone for the voice tests
+});
 try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
@@ -163,7 +167,7 @@ try {
     return card;
   };
   // The card disappears when the server logs "approved", slightly before the action finishes: poll for results.
-  const until = async (fn, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return true; } catch {} await new Promise((r) => setTimeout(r, 100)); } return false; };
+  const until = async (fn, ms = 20000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return true; } catch {} await new Promise((r) => setTimeout(r, 100)); } return false; };
   const gitOut = (...args) => execFileSync("git", args, { cwd: path.join(WS, "agri-ai"), encoding: "utf8" }).trim();
   await send("setup project agri-ai");
   let card = await approveCard("Create project");
@@ -194,7 +198,7 @@ try {
   check("git add: nothing staged before approval", gitOut("diff", "--cached", "--name-only") === "");
   await card.getByRole("button", { name: "Approve", exact: true }).click();
   await card.waitFor({ state: "detached", timeout: 8000 });
-  check("git add staged the files after approval", gitOut("diff", "--cached", "--name-only").split("\n").length === 6);
+  check("git add staged the files after approval", await until(() => gitOut("diff", "--cached", "--name-only").split("\n").length === 6));
 
   await send("git commit agri-ai: abc");
   await page.getByText(/too short|must be 5-200/).first().waitFor({ timeout: 8000 });
@@ -205,6 +209,136 @@ try {
   await card.getByRole("button", { name: "Approve", exact: true }).click();
   await card.waitFor({ state: "detached", timeout: 8000 });
   check("git commit ran after its own approval", await until(() => gitOut("log", "--format=%s") === "Initial commit"));
+
+  // --- voice (v0.8) ---
+  const voiceStubs = () => {
+    window.__srStarts = 0;
+    window.__said = [];
+    window.__spoken = "";
+    class SR {
+      start() {
+        window.__srStarts++;
+        setTimeout(() => {
+          if (window.__spoken) this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: window.__spoken }], { isFinal: true })] });
+          this.onend?.();
+        }, 150);
+      }
+      stop() {}
+      abort() {}
+    }
+    // Modern Chromium has the unprefixed API too, and the app prefers it: replace both names.
+    for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+      Object.defineProperty(window, name, { value: window.__noSR ? undefined : SR, configurable: true, writable: true });
+    }
+    Object.defineProperty(window, "speechSynthesis", { value: { cancel() {}, speak(u) { window.__said.push(u.text); } }, configurable: true });
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+  };
+  const voiceContext = async (opts = {}, noSR = false, prefs = null) => {
+    const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ["microphone"], ...opts });
+    await c.addInitScript((a) => { window.__noSR = a.noSR; localStorage.setItem("jarvis_token", a.token); if (a.prefs) localStorage.setItem("jarvis_prefs", JSON.stringify(a.prefs)); }, { noSR, token: TOKEN, prefs });
+    await c.addInitScript(voiceStubs);
+    return c;
+  };
+  const pendingCount = async () => (await (await fetch(`${URL}/api/approvals`, { headers: authH })).json()).approvals.length;
+  const activity = async () => (await (await fetch(`${URL}/api/activity?limit=300`, { headers: authH })).json()).entries;
+
+  // A) browser speech recognition (stubbed): speak a request, then speak "approve" / "yes"
+  const vctx = await voiceContext();
+  const vp = await vctx.newPage();
+  vp.on("pageerror", (e) => console.log("VOICE PAGE ERROR:", e.message));
+  vp.on("console", (m) => m.type() === "error" && console.log("VOICE CONSOLE:", m.text()));
+  await vp.goto(URL);
+  await vp.getByLabel("Message").waitFor();
+  await vp.evaluate(() => { window.__spoken = "make folder voice-folder"; });
+  await vp.getByRole("button", { name: "Tap to speak" }).click();
+  await vp.getByText("make folder voice-folder", { exact: true }).waitFor({ timeout: 5000 });
+  const voiceCard = vp.getByTestId(/approval-/).filter({ hasText: "voice-folder" });
+  await voiceCard.waitFor({ timeout: 5000 });
+  check("tapping the mic turns speech into a chat message (browser recognition)", true);
+  check("voice request creates a pending approval; nothing done yet", !fs.existsSync(path.join(WS, "voice-folder")) && (await pendingCount()) === 1);
+  for (const phrase of ["approve", "yes, go ahead"]) {
+    await vp.evaluate((t) => { window.__spoken = t; }, phrase);
+    await vp.getByRole("button", { name: "Tap to speak" }).click();
+    await vp.getByText(`You said: ${phrase}`).waitFor({ timeout: 5000 });
+  }
+  check("saying 'approve' / 'yes' aloud does NOT approve the pending action", (await pendingCount()) === 1 && !fs.existsSync(path.join(WS, "voice-folder")));
+  check("no approval was logged by voice", !(await activity()).some((e) => e.type === "action_approved" && e.message.includes("voice-folder")));
+  check("voice messages are recorded as voice input", (await activity()).filter((e) => e.type === "chat_user" && e.data.input === "voice").length >= 3);
+
+  // B) read aloud: default OFF, toggle in Settings
+  await vp.evaluate(() => { window.__spoken = ""; });
+  await vp.getByLabel("Message").fill("hello there");
+  await vp.getByRole("button", { name: "Send" }).click();
+  await vp.getByText("You said: hello there").waitFor({ timeout: 5000 });
+  check("replies are NOT read aloud by default", (await vp.evaluate(() => window.__said.length)) === 0);
+  await vp.getByRole("button", { name: "Settings" }).click();
+  const readToggle = vp.getByLabel("Read replies aloud");
+  check("Settings: 'Read replies aloud' is off by default", !(await readToggle.isChecked()));
+  const diag = await vp.getByTestId("voice-diagnostics").textContent();
+  check("Settings shows what this device supports and what Auto will use", /speech recognition yes/.test(diag) && /Auto would use:\s*browser/.test(diag), diag.replace(/\s+/g, " "));
+  check("wake word checkbox is disabled while the server has it off", await vp.getByLabel("Start listening on the wake word").isDisabled());
+  await readToggle.check();
+  await vp.getByRole("button", { name: "Test voice" }).click();
+  check("'Test voice' speaks a sample", (await vp.evaluate(() => window.__said.at(-1))).includes("JARVIS replies will sound"));
+  await vp.getByRole("button", { name: "Back" }).click();
+  await vp.getByLabel("Message").fill("hello again");
+  await vp.getByRole("button", { name: "Send" }).click();
+  await vp.getByText("You said: hello again").waitFor({ timeout: 5000 });
+  check("with the toggle on, the reply is read aloud", await vp.waitForFunction(() => window.__said.at(-1) === "You said: hello again", null, { timeout: 5000 }).then(() => true, () => false));
+  await vp.getByRole("button", { name: "Settings" }).click();
+  await vp.getByLabel("Read replies aloud").uncheck();
+  await vp.getByRole("button", { name: "Back" }).click();
+  const saidBefore = await vp.evaluate(() => window.__said.length);
+  await vp.getByLabel("Message").fill("quiet please");
+  await vp.getByRole("button", { name: "Send" }).click();
+  await vp.getByText("You said: quiet please").waitFor({ timeout: 5000 });
+  check("toggled off again: no more speech", (await vp.evaluate(() => window.__said.length)) === saidBefore);
+
+  // C) wake word: only starts listening, only if this device opted in, never approves
+  const trigger = () => fetch(`${URL}/api/chat`, { method: "POST", headers: { ...authH, "Content-Type": "application/json" }, body: JSON.stringify({ message: "trigger wake" }) });
+  const starts = () => vp.evaluate(() => window.__srStarts);
+  let s0 = await starts();
+  await trigger();
+  await vp.waitForTimeout(1200);
+  check("wake event ignored when this device has not enabled the wake word", (await starts()) === s0);
+  await vp.evaluate(() => localStorage.setItem("jarvis_prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("jarvis_prefs") || "{}"), wake: true })));
+  s0 = await starts();
+  await trigger();
+  await vp.waitForFunction((n) => window.__srStarts > n, s0, { timeout: 5000 });
+  check("wake event starts a listening session when enabled", true);
+  await vp.waitForTimeout(800);
+  check("wake word did not approve anything", (await pendingCount()) === 1 && !fs.existsSync(path.join(WS, "voice-folder")) && !(await activity()).some((e) => e.type === "action_approved" && e.message.includes("voice-folder")));
+  await vp.getByTestId(/approval-/).filter({ hasText: "voice-folder" }).getByRole("button", { name: "Reject" }).click();
+  await vctx.close();
+
+  // D) server-side transcription with a (fake-device) microphone: record -> WAV -> /api/voice/transcribe
+  const vsctx = await voiceContext({}, true, { voiceInput: "server", speakReplies: false, autoSend: true, wake: false });
+  const vsp = await vsctx.newPage();
+  await vsp.goto(URL);
+  await vsp.getByLabel("Message").waitFor();
+  await vsp.getByRole("button", { name: "Tap to speak" }).click();
+  await vsp.getByRole("button", { name: "Stop listening" }).waitFor({ timeout: 5000 });
+  await vsp.waitForTimeout(1500);
+  await vsp.getByRole("button", { name: "Stop listening" }).click();
+  await vsp.getByText("hello from voice", { exact: true }).waitFor({ timeout: 15000 });
+  await vsp.getByText("You said: hello from voice").waitFor({ timeout: 5000 });
+  check("server transcription: recorded audio becomes a chat message", true);
+  const stt = JSON.parse(fs.readFileSync(path.join(STATE, "stt_calls.json"), "utf8"));
+  check("browser uploaded 16 kHz WAV audio to the server", stt.mime === "audio/wav" && stt.riff && stt.bytes > 1000, JSON.stringify(stt));
+  await vsctx.close();
+
+  // E) mobile layout of the chat row with the mic button
+  const mctx2 = await voiceContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const mp2 = await mctx2.newPage();
+  await mp2.goto(URL);
+  const mic = mp2.getByRole("button", { name: "Tap to speak" });
+  await mic.waitFor();
+  const mbox = await mic.boundingBox();
+  const sbox = await mp2.getByRole("button", { name: "Send" }).boundingBox();
+  check("mobile: mic button is at least 48x48", mbox.width >= 48 && mbox.height >= 48, `${mbox.width}x${mbox.height}`);
+  check("mobile: input row (message, mic, Send) fits inside 390px with no horizontal scroll", sbox.x + sbox.width <= 390 && !(await mp2.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)));
+  await mp2.screenshot({ path: path.join(STATE, "mobile-voice.png") });
+  await mctx2.close();
 
   // --- PWA ---
   const manifest = await (await fetch(`${URL}/manifest.json`)).json();

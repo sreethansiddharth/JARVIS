@@ -6,6 +6,7 @@ import type { ToolCallInfo } from "./api";
 export type WsEvent =
   | { type: "activity"; entry: { ts: string; type: string; message: string; data: Record<string, unknown> } }
   | { type: "approvals_changed" }
+  | { type: "wake" } // the wake word was heard: may START listening, nothing more
   | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[] };
 
 export const CLOSE_UNAUTHORIZED = 4401;

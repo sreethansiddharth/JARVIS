@@ -1,4 +1,5 @@
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -10,6 +11,7 @@ router = APIRouter()
 
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
+    input: Literal["text", "voice"] = "text"  # how it was entered; only recorded, never grants anything
 
 
 @router.post("/chat")
@@ -18,7 +20,7 @@ def chat(body: ChatIn, request: Request):
     if agent is None:
         raise HTTPException(503, "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL in .env, then restart.")
     try:
-        result = agent.run_turn(body.message.strip())
+        result = agent.run_turn(body.message.strip(), input_mode=body.input)
     except LLMError as e:
         request.app.state.logger.log("llm_error", str(e), status=e.status)
         raise HTTPException(e.status, str(e)) from None

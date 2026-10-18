@@ -14,6 +14,7 @@ import {
   type StatusInfo,
   type ToolCallInfo,
 } from "../lib/api";
+import { cancelSpeech, loadPrefs, speak } from "../lib/voice";
 import { ReconnectingSocket, wsUrl, type WsEvent } from "../lib/ws";
 
 type Tab = "chat" | "approvals" | "activity" | "memory";
@@ -35,6 +36,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
   const [ws, setWs] = useState<WsState>("connecting");
   const [side, setSide] = useState<"activity" | "memory">("activity"); // desktop: bottom of the right column
   const [memVersion, setMemVersion] = useState(0);
+  const [wakeSignal, setWakeSignal] = useState(0);
   const mounted = useRef(true);
 
   const refreshApprovals = useCallback(async () => {
@@ -111,6 +113,8 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
             } else if (e.type === "approvals_changed") {
               refreshApprovals();
               refreshStatus();
+            } else if (e.type === "wake") {
+              setWakeSignal((n) => n + 1); // only ever starts a listening session
             } else if (e.type === "chat") {
               pushAssistant(e.content, e.id, e.tool_calls);
             }
@@ -139,13 +143,20 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
     document.title = approvals.length > 0 ? `(${approvals.length}) JARVIS` : "JARVIS";
   }, [approvals.length]);
 
-  const send = async (text: string) => {
+  // Read a reply aloud, only if the user turned that on (default off) and only for replies this device asked for.
+  const maybeSpeak = (text: string) => {
+    if (loadPrefs().speakReplies) speak(text);
+  };
+
+  const send = async (text: string, input: "text" | "voice" = "text") => {
+    cancelSpeech();
     setChatError(null);
     setMessages((m) => [...m, { role: "user", content: text }]);
     setChatLoading(true);
     try {
-      const r = await api.chat(text);
+      const r = await api.chat(text, input);
       pushAssistant(r.reply, r.reply_id, r.tool_calls);
+      maybeSpeak(r.reply);
     } catch (e) {
       setChatError(msg(e));
     } finally {
@@ -163,7 +174,10 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
     setBusy((b) => new Set([...b, ...ids]));
     try {
       const r = await fn();
-      if (r.assistant_reply) pushAssistant(r.assistant_reply, r.assistant_reply_id);
+      if (r.assistant_reply) {
+        pushAssistant(r.assistant_reply, r.assistant_reply_id);
+        maybeSpeak(r.assistant_reply);
+      }
     } catch (e) {
       setApprovalError(msg(e));
     } finally {
@@ -205,7 +219,7 @@ export default function Dashboard({ onSettings, onLogout }: { onSettings: () => 
 
       <main className="grid min-h-0 flex-1 gap-4 p-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]">
         <div className={`${show("chat")} min-h-0 flex-col`}>
-          <ChatPanel messages={messages} loading={chatLoading} error={chatError} onSend={send} />
+          <ChatPanel messages={messages} loading={chatLoading} error={chatError} onSend={send} wakeSignal={wakeSignal} />
         </div>
         <div className={`${show("approvals")} min-h-0 flex-col overflow-y-auto`}>
           <ApprovalPanel

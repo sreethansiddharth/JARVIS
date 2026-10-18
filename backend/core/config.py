@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 class ConfigError(Exception):
@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     jarvis_workspace: Path
     jarvis_host: str = "127.0.0.1"
     jarvis_port: int = 5000
+    jarvis_wake_word: bool = False  # optional local "Hey Jarvis" detection (needs extra packages); OFF by default
+    jarvis_wake_threshold: float = 0.6
     jarvis_allowed_origins: str = ""  # comma-separated extra dashboard origins, e.g. https://pc.tail1234.ts.net
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")

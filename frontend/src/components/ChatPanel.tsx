@@ -1,20 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "../lib/api";
+import { loadPrefs } from "../lib/voice";
+import VoiceButton, { type VoiceDeps } from "./VoiceButton";
 
 interface Props {
   messages: ChatMessage[];
   loading: boolean;
   error: string | null;
-  onSend: (text: string) => void;
+  onSend: (text: string, input?: "text" | "voice") => void;
+  wakeSignal?: number;
+  voiceDeps?: Partial<VoiceDeps>;
 }
 
-export default function ChatPanel({ messages, loading, error, onSend }: Props) {
+export default function ChatPanel({ messages, loading, error, onSend, wakeSignal, voiceDeps }: Props) {
   const [text, setText] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, loading]);
+
+  // A recognised voice message is sent like typed text (or only placed in the box, if auto-send is off).
+  // It is plain chat text: speaking "approve" does nothing, approvals need a tap.
+  const handleVoice = (t: string) => {
+    if (loading) {
+      setText(t); // the model is busy: keep what was said instead of dropping it
+      return;
+    }
+    if (loadPrefs().autoSend) onSend(t, "voice");
+    else setText(t);
+  };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,6 +99,7 @@ export default function ChatPanel({ messages, loading, error, onSend }: Props) {
           maxLength={8000}
           className="min-h-12 min-w-0 flex-1 rounded-xl border border-line bg-panel px-4 text-base text-ink outline-none placeholder:text-muted focus:border-accent"
         />
+        <VoiceButton onTranscript={handleVoice} wakeSignal={wakeSignal} deps={voiceDeps} />
         <button
           type="submit"
           disabled={loading || !text.trim()}

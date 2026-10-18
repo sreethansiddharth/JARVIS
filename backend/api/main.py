@@ -19,18 +19,20 @@ from ..core.events import EventHub
 from ..core.llm import GeminiClient
 from ..core.logger import ActivityLogger, Redactor
 from ..memory.store import MemoryStore
+from ..voice.stt import GeminiTranscriber
+from ..voice.wakeword import WakeWordService
 from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, memories, settings as settings_routes
+from .routes import activity, approvals, chat, memories, settings as settings_routes, voice
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
 
 
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
-               guard: LoginGuard | None = None) -> FastAPI:
+               guard: LoginGuard | None = None, transcriber=None, wake_factory=None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -45,6 +47,12 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     if llm is None and settings.gemini_api_key and settings.gemini_model:
         llm = GeminiClient(settings.gemini_api_key, settings.gemini_model)
     memory = MemoryStore(settings.jarvis_db_path, logger)
+    if transcriber is None and settings.gemini_api_key and settings.gemini_model:
+        transcriber = GeminiTranscriber(settings.gemini_api_key, settings.gemini_model)
+    wake = None
+    if settings.jarvis_wake_word:  # optional and OFF by default; a detection only tells the dashboard to start listening
+        wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
+                                                 threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
     registry = build_default_registry(search_fn)
     approval_service = ApprovalService(
@@ -65,6 +73,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         hub.bind(asyncio.get_running_loop())
+        if wake:
+            wake.start()
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
                    port=settings.jarvis_port, gemini_configured=agent is not None,
                    workspace=str(settings.jarvis_workspace))
@@ -72,6 +82,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             logger.log("network_exposure_warning", f"Configured to listen on {settings.jarvis_host}: reachable from "
                        "other devices. Prefer JARVIS_HOST=127.0.0.1 with `tailscale serve`.", host=settings.jarvis_host)
         yield
+        if wake:
+            wake.stop()
         logger.log("shutdown", "JARVIS stopped")
 
     app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan)
@@ -80,6 +92,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.agent = agent
     app.state.approvals = approval_service
     app.state.hub = hub
+    app.state.transcriber = transcriber
+    app.state.wake = wake
+    app.state.voice_limiter = RateLimiter(20, 60)
     app.state.memory = memory
     app.state.guard = guard or LoginGuard()
     app.state.llm_status = llm_status
@@ -118,7 +133,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         }
 
     # Everything else under /api requires auth.
-    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router):
+    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

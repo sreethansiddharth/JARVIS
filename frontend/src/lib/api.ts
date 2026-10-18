@@ -73,6 +73,11 @@ export interface Memory {
   source: "user" | "agent";
   active: boolean;
 }
+export interface VoiceStatus {
+  server_stt: boolean;
+  max_seconds: number;
+  wake_word: { enabled: boolean; running: boolean; error: string | null; model?: string };
+}
 export interface StatusInfo {
   status: string;
   version: string;
@@ -135,10 +140,18 @@ export async function verifyToken(token: string): Promise<boolean> {
 export const api = {
   status: () => request<StatusInfo>("/api/status"),
   history: () => request<{ messages: ChatMessage[] }>("/api/chat/history?limit=100"),
-  chat: (message: string) =>
+  chat: (message: string, input: "text" | "voice" = "text") =>
     request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean }>("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, input }),
+    }),
+  voiceStatus: () =>
+    request<VoiceStatus>("/api/voice/status"),
+  transcribe: (audio: Blob) =>
+    request<{ text: string; empty: boolean }>("/api/voice/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": audio.type || "audio/wav" },
+      body: audio,
     }),
   approvals: () => request<{ approvals: Approval[] }>("/api/approvals?status=pending"),
   recentDecided: () => request<{ approvals: Approval[] }>("/api/approvals?status="),

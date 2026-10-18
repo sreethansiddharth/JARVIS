@@ -36,6 +36,20 @@ class LLMClient(Protocol):
 #   {"role": "tool", "name": str, "result": dict}
 
 
+def map_gemini_error(e: Exception) -> LLMError:
+    """Turn any Gemini SDK / network failure into a clear, user-presentable LLMError."""
+    from google.genai import errors
+
+    if isinstance(e, errors.APIError):
+        code = getattr(e, "code", None)
+        if code == 429:
+            return LLMError("Gemini rate limit reached. Wait a moment and try again.", 429)
+        if code in (400, 401, 403):
+            return LLMError("Gemini rejected the request. Check GEMINI_API_KEY and GEMINI_MODEL in .env.", 502)
+        return LLMError(f"Gemini service error ({code}). Try again shortly.", 502)
+    return LLMError(f"Could not reach Gemini ({type(e).__name__}). Check your connection.", 503)
+
+
 class GeminiClient:
     def __init__(self, api_key: str, model: str) -> None:
         from google import genai
@@ -78,15 +92,8 @@ class GeminiClient:
         )
         try:
             resp = self._client.models.generate_content(model=self._model, contents=contents, config=config)
-        except errors.APIError as e:
-            code = getattr(e, "code", None)
-            if code == 429:
-                raise LLMError("Gemini rate limit reached. Wait a moment and try again.", 429) from None
-            if code in (400, 401, 403):
-                raise LLMError("Gemini rejected the request. Check GEMINI_API_KEY and GEMINI_MODEL in .env.", 502) from None
-            raise LLMError(f"Gemini service error ({code}). Try again shortly.", 502) from None
-        except Exception as e:  # noqa: BLE001 - network, timeouts, etc.
-            raise LLMError(f"Could not reach Gemini ({type(e).__name__}). Check your connection.", 503) from None
+        except Exception as e:  # noqa: BLE001
+            raise map_gemini_error(e) from None
 
         cand = resp.candidates[0] if resp.candidates else None
         if cand is None or cand.content is None or not cand.content.parts:

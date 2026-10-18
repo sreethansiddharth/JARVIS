@@ -1,6 +1,6 @@
 # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.7 (Git and report tools)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.8 (Voice)** - installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -62,6 +62,33 @@ To stop sharing: `tailscale serve reset`.
 - **Headers on every response:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy` (own origin only, no inline scripts, WebSocket only to the page's own host), `Permissions-Policy` (microphone only for this origin), `Cache-Control: no-store` on `/api/*`, and HSTS when reached over HTTPS.
 - **CORS:** same-origin only by default (the dashboard needs no CORS). Add other dashboard origins with `JARVIS_ALLOWED_ORIGINS=https://<pc-name>.<tailnet>.ts.net,...`. The WebSocket also checks the browser `Origin` against the host it was reached on; if the phone shows "Connection lost" while pages load, look for `ws_origin_rejected` in the Activity log and add that origin to `JARVIS_ALLOWED_ORIGINS`.
 - **Direct LAN binding (not recommended):** `JARVIS_HOST=0.0.0.0` makes JARVIS listen on every network interface. `backend.run` prints a warning, the activity log records `network_exposure_warning`, and the server refuses to start unless `JARVIS_TOKEN_HASH` is set. Windows Firewall will probably prompt you, and the connection is plain HTTP (no microphone on iPhone).
+
+## Voice (v0.8)
+
+**Voice never approves anything.** Speech only turns into a normal chat message, or JARVIS's reply is read aloud. Saying or typing "approve" / "yes" does nothing: the only approval path is tapping **Approve** (the model has no approval tool and its prompt says so; tests cover this end to end, including a spoken "approve" in a real browser). A typed yes/no approval is *not* implemented.
+
+**Talking to JARVIS** - tap the mic button next to the message box. Two input methods, chosen in Settings -> Voice -> *Voice input method*:
+
+| Method | How it works | Notes |
+|---|---|---|
+| **Browser speech recognition** | The browser's built-in recogniser (Web Speech API). | Fast, no server call. Audio goes to the browser vendor's speech service (Apple / Google). Unreliable in iPhone home-screen apps. |
+| **Record and transcribe on the server** | Records audio, converts it to 16 kHz WAV in the browser, uploads it to `POST /api/voice/transcribe`, which has Gemini transcribe it. | Works wherever the microphone does, including iPhone home-screen apps. Needs `GEMINI_API_KEY`/`GEMINI_MODEL`. Audio is sent to Gemini (like chat), never stored; only its size is logged. Max 60 s / 10 MB, 20 requests per minute. |
+
+**Auto** (default) uses the browser recogniser when there is one and falls back to the server; inside an **iPhone home-screen app** it prefers the server method. Settings shows what *this device* supports and what Auto would pick. Microphone use needs HTTPS (or localhost): see "Use from iPhone".
+
+**Which one works on your iPhone?** Both were exercised in desktop Edge only (browser recognition with a stub, server transcription with Edge's fake microphone and a fake transcriber). I could not test iPhone Safari. To check on the phone, over the Tailscale HTTPS address: open Settings -> Voice and read the diagnostics line, then try the mic in a Safari tab (Auto) and again from the home-screen icon; if either fails, set *Voice input method* to **Server** and try again.
+
+**Read replies aloud** - Settings -> *Read replies aloud* (default **off**), using the device's built-in voice. Only replies to what *this* device just did are read; code blocks and links are skipped; starting the mic or sending a new message stops the speech. iOS only allows speech after a tap, so flipping the toggle (or *Test voice*) unlocks it.
+
+**Voice message handling** - a recognised message is sent straight away (Settings -> *Send voice messages automatically*; turn it off to review the text first). Requests are recorded in the activity log as `input: voice`.
+
+**Wake word ("Hey Jarvis") - optional, off by default.** Local-only detection with openWakeWord running on the PC's microphone:
+
+1. `.venv\Scripts\python -m pip install -r requirements-voice.txt` (first start also downloads ~7 MB of models; after that nothing leaves the PC).
+2. Set `JARVIS_WAKE_WORD=true` in `.env` and restart. (`JARVIS_WAKE_THRESHOLD`, default 0.6, trades missed detections against false ones.)
+3. On each dashboard device, enable Settings -> *Start listening on the wake word*.
+
+A detection only publishes an empty `wake` event; a dashboard that opted in then **starts a listening session** - exactly what tapping the mic does. It carries no data and nothing in the backend reacts to it, so it cannot approve or run anything. If the packages or microphone are missing the server runs normally and Settings shows the reason. **Verified here:** the packages install on Python 3.12/Windows, the real `hey_jarvis` model loads and scores silence 0.0002 / noise 0.04 (under the threshold), the service logic (threshold, cooldown, errors, shutdown) is unit-tested and the browser flow is tested end to end. **Not verified:** a real "Hey Jarvis" spoken at the microphone (I did not turn your microphone on).
 
 ## Projects, reports and git (v0.7)
 
@@ -172,3 +199,7 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - **Not built in v0.7:** the optional `.docx` export of reports (R0.7.4, not a gate for this version). Diffs for `git_add`/`git_commit` are shown as file lists with a status (new/modified/deleted) rather than full diffs.
 - **`pytest.ini`** limits collection to `backend/tests` so the sample projects under `backend/templates/` (which have their own tests) are not collected.
 - **Project names** must be 1-64 letters, digits, `.`, `-`, `_`, directly inside the workspace, not reserved (`data`, `memory`, Windows device names, anything starting with `.git`).
+- **No existing STT/TTS to reuse (R0.8.1):** I never saw your current JARVIS project's voice code, so v0.8 uses the browser's own recognition/synthesis plus Gemini transcription. If you want your old engine, tell me where it lives and it can be added as another input method behind `/api/voice/transcribe`.
+- **Why WAV:** Gemini's documented audio formats do not include WebM (what Chrome records), so the browser always converts to 16 kHz mono WAV before upload (the server also accepts MP3/AAC/OGG/FLAC/MP4 as a fallback).
+- **Speech never starts by itself:** the mic is only opened by a tap, or by a wake event on a device that opted in.
+- **Optional wake-word packages** are in `requirements-voice.txt`, kept out of `requirements.txt` because they add ~150 MB (numpy, scipy, scikit-learn, onnxruntime).
