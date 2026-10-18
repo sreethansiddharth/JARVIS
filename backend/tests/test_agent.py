@@ -191,13 +191,15 @@ def test_system_prompt_and_only_read_tools_offered(settings):
     with make_client(settings, llm) as c:
         c.post("/api/chat", json={"message": "hi"}, headers=H)
     _, tools, system = llm.seen[0]
-    assert {t["name"] for t in tools} == {"list_directory", "read_file", "get_current_time", "web_search"}
+    assert {t["name"] for t in tools} == {"list_directory", "read_file", "get_current_time", "web_search",
+                                          "create_folder", "write_file", "move_path", "rename_path", "delete_path"}
     assert "JARVIS" in system and "never claim" in system.lower()
 
 
 def test_non_read_tool_is_refused_by_registry(settings, tmp_path):
     reg = ToolRegistry()
     ran = []
-    reg.register(Tool("danger", "d", {"type": "object", "properties": {}}, "write", lambda ctx: ran.append(1) or {}))
+    reg.register(Tool("danger", "d", {"type": "object", "properties": {}}, "write", lambda ctx: ran.append(1) or {},
+                      prepare=lambda ctx: None))
     res = reg.execute("danger", {}, ToolContext(tmp_path, None))
     assert res["ok"] is False and not ran

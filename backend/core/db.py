@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS activity_log (
     data TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_log(ts);
+CREATE TABLE IF NOT EXISTS sensitive_folders (
+    path TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -46,7 +50,15 @@ def connect(db_path: Path):
         conn.close()
 
 
+# Columns added after v0.1; applied with ALTER TABLE so existing databases upgrade in place.
+_PENDING_EXTRA_COLUMNS = {"paths": "TEXT", "preview": "TEXT", "project": "TEXT", "risk": "TEXT", "decided_at": "TEXT"}
+
+
 def init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(pending_actions)")}
+        for col, typ in _PENDING_EXTRA_COLUMNS.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE pending_actions ADD COLUMN {col} {typ}")
