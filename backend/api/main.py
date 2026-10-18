@@ -10,10 +10,13 @@ from ..core.config import VERSION, Settings, load_settings_or_exit
 from ..core.db import init_db
 from ..core.logger import ActivityLogger, Redactor
 from .auth import require_auth
-from .routes import activity
+from ..core.agent import Agent
+from ..core.llm import GeminiClient
+from ..tools.registry import ToolContext, build_default_registry
+from .routes import activity, chat
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, llm=None, search_fn=None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -23,16 +26,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     redactor.add_secret(settings.jarvis_token_hash)
     logger = ActivityLogger(settings.jarvis_log_dir, settings.jarvis_db_path, redactor)
 
+    if llm is None and settings.gemini_api_key and settings.gemini_model:
+        llm = GeminiClient(settings.gemini_api_key, settings.gemini_model)
+    ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger)
+    agent = Agent(llm, build_default_registry(search_fn), ctx, settings.jarvis_db_path) if llm else None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
-                   port=settings.jarvis_port, workspace=str(settings.jarvis_workspace))
+                   port=settings.jarvis_port, gemini_configured=agent is not None, workspace=str(settings.jarvis_workspace))
         yield
         logger.log("shutdown", "JARVIS stopped")
 
     app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
     app.state.logger = logger
+    app.state.agent = agent
     app.state.started_at = time.monotonic()
 
     @app.get("/api/health")
@@ -41,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Everything else under /api requires auth.
     app.include_router(activity.router, prefix="/api", dependencies=[Depends(require_auth)])
+    app.include_router(chat.router, prefix="/api", dependencies=[Depends(require_auth)])
     return app
 
 

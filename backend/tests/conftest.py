@@ -21,6 +21,7 @@ os.environ["JARVIS_DB_PATH"] = str(_boot / "db.sqlite")
 def settings(tmp_path):
     from backend.core.config import Settings
 
+    (tmp_path / "workspace").mkdir(exist_ok=True)
     return Settings(
         _env_file=None,
         jarvis_token_hash=hash_token(TOKEN),
