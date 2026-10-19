@@ -1,20 +1,21 @@
 @import "tailwindcss";
 
-/* Design tokens: deep navy/black surfaces, cyan accent. */
+/* Design tokens: a holographic HUD - near-black space, translucent glass surfaces, cyan light. */
 @theme {
-  --color-bg: #050b16;
-  --color-panel: #0a1424;
-  --color-panel-2: #0f1c32;
-  --color-line: #17304d;
-  --color-ink: #dbe9f7;
-  --color-muted: #7f97b2;
-  --color-accent: #22d3ee;
-  --color-accent-dim: #0e7490;
-  --color-ok: #34d399;
-  --color-warn: #fbbf24;
-  --color-danger: #f87171;
+  --color-bg: #03070e;
+  --color-panel: rgb(10 26 44 / 0.62);
+  --color-panel-2: rgb(16 38 62 / 0.62);
+  --color-line: rgb(110 200 235 / 0.22);
+  --color-ink: #e2f3fb;
+  --color-muted: #8aa7bd;
+  --color-accent: #4fe3ff;
+  --color-accent-dim: #0b6f8c;
+  --color-ok: #3ee8a4;
+  --color-warn: #ffb547;
+  --color-danger: #ff6b7d;
   --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --font-display: "Chakra Petch", "Bahnschrift", ui-sans-serif, system-ui, sans-serif;
 }
 
 html,
@@ -25,16 +26,26 @@ body,
 
 body {
   margin: 0;
-  background: var(--color-bg);
   color: var(--color-ink);
   font-family: var(--font-sans);
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
+  background-color: var(--color-bg);
+  /* light rays from above, a soft cyan core, a faint floor grid, and a vignette */
+  background-image:
+    radial-gradient(ellipse 60% 45% at 50% 38%, rgb(79 227 255 / 0.13), transparent 70%),
+    conic-gradient(from 180deg at 50% -10%, transparent 160deg, rgb(150 230 255 / 0.06) 172deg, transparent 178deg,
+      rgb(150 230 255 / 0.05) 186deg, transparent 194deg, rgb(150 230 255 / 0.04) 200deg, transparent 210deg),
+    radial-gradient(ellipse 120% 90% at 50% 50%, transparent 55%, rgb(0 0 0 / 0.75) 100%),
+    linear-gradient(rgb(79 227 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(79 227 255 / 0.035) 1px, transparent 1px);
+  background-size: auto, auto, auto, 48px 48px, 48px 48px;
+  background-attachment: fixed;
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-line) transparent;
+  scrollbar-color: rgb(79 227 255 / 0.25) transparent;
 }
 
 button {
@@ -42,4 +53,196 @@ button {
 }
 button:disabled {
   cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ HUD building blocks */
+
+/* A glass module: translucent fill, hairline cyan edge, inner and outer glow, corner brackets. */
+.hud-module {
+  position: relative;
+  border: 1px solid rgb(120 220 255 / 0.32);
+  border-radius: 6px;
+  background: linear-gradient(160deg, rgb(22 52 80 / 0.55), rgb(6 18 32 / 0.72) 55%, rgb(10 30 50 / 0.6));
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.03),
+    inset 0 0 40px rgb(79 227 255 / 0.06),
+    0 0 24px rgb(79 227 255 / 0.12),
+    0 20px 60px rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+
+/* Four L-shaped corner brackets, drawn with gradients on one overlay (no extra markup). */
+.hud-module::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  pointer-events: none;
+  --c: rgb(150 235 255 / 0.85);
+  --l: 18px;
+  background:
+    linear-gradient(var(--c), var(--c)) top left / var(--l) 2px,
+    linear-gradient(var(--c), var(--c)) top left / 2px var(--l),
+    linear-gradient(var(--c), var(--c)) top right / var(--l) 2px,
+    linear-gradient(var(--c), var(--c)) top right / 2px var(--l),
+    linear-gradient(var(--c), var(--c)) bottom left / var(--l) 2px,
+    linear-gradient(var(--c), var(--c)) bottom left / 2px var(--l),
+    linear-gradient(var(--c), var(--c)) bottom right / var(--l) 2px,
+    linear-gradient(var(--c), var(--c)) bottom right / 2px var(--l);
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 0 4px rgb(79 227 255 / 0.6));
+}
+
+/* A faint scan-line sheen on modules. */
+.hud-module::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.018) 0 1px, transparent 1px 3px);
+}
+
+.hud-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.hud-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: #f2fbff;
+  text-shadow: 0 0 18px rgb(79 227 255 / 0.45);
+}
+
+.hud-number {
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-glow-text {
+  text-shadow: 0 0 12px rgb(79 227 255 / 0.55);
+}
+
+/* Section headings inside modules read as small HUD labels. */
+.hud-module h2 {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+}
+
+/* HUD chip buttons (header navigation). */
+.hud-chip {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  border: 1px solid rgb(120 220 255 / 0.3);
+  background: rgb(10 30 50 / 0.5);
+  color: var(--color-ink);
+  border-radius: 4px;
+  transition: border-color 0.15s, box-shadow 0.15s, color 0.15s;
+}
+@media (max-width: 639px) {
+  .hud-chip {
+    font-size: 10px;
+    letter-spacing: 0.08em;
+  }
+}
+.hud-chip:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  box-shadow: 0 0 14px rgb(79 227 255 / 0.3);
+}
+
+/* Slowly turning reactor ring (login + header mark). */
+@keyframes hud-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hud-spin {
+  animation: hud-spin 18s linear infinite;
+}
+.hud-spin-rev {
+  animation: hud-spin 26s linear infinite reverse;
+}
+
+@keyframes hud-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.hud-pulse {
+  animation: hud-pulse 2s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------------ the 3D stage (wide screens only) */
+
+.hud-stage {
+  perspective: 2200px;
+  perspective-origin: 50% 40%;
+}
+
+@media (min-width: 1280px) {
+  .hud-tilt-left,
+  .hud-tilt-right {
+    transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .hud-tilt-left {
+    transform-origin: right center;
+    transform: rotateY(16deg) translateZ(-30px);
+  }
+  .hud-tilt-right {
+    transform-origin: left center;
+    transform: rotateY(-16deg) translateZ(-30px);
+  }
+  /* Turn toward the user while it is being read or used. */
+  .hud-tilt-left:hover,
+  .hud-tilt-left:focus-within,
+  .hud-tilt-right:hover,
+  .hud-tilt-right:focus-within {
+    transform: rotateY(0deg) translateZ(0);
+  }
+  .hud-front {
+    transform: translateZ(20px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-spin,
+  .hud-spin-rev,
+  .hud-pulse {
+    animation: none;
+  }
+  .hud-tilt-left,
+  .hud-tilt-right,
+  .hud-chip {
+    transition: none;
+  }
+}
+
+/* Windows High Contrast / forced colors: drop decoration, keep real borders. */
+@media (forced-colors: active) {
+  .hud-module::after,
+  .hud-module::before {
+    display: none;
+  }
+  .hud-module {
+    border: 1px solid CanvasText;
+  }
 }

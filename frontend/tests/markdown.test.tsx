@@ -16,6 +16,14 @@ describe("Markdown in chat replies", () => {
     expect(container.querySelector("code")).toHaveTextContent("two");
   });
 
+  it("leaves underscores inside words alone (file names, keys) but honours _real_ emphasis", () => {
+    const { container } = render(<Markdown text={'{"is_repo": false, "has_commits": false} see my_file_name.py and _this_'} />);
+    expect(container.textContent).toContain('"is_repo": false, "has_commits"');
+    expect(container.textContent).toContain("my_file_name.py");
+    expect(container.querySelectorAll("em")).toHaveLength(1);
+    expect(container.querySelector("em")).toHaveTextContent("this");
+  });
+
   it("renders tables and fenced code", () => {
     const { container } = render(<Markdown text={"| Model | Year |\n|---|---|\n| M3 | 1986 |\n\n```\nx = 1\n```"} />);
     expect(container.querySelectorAll("th")).toHaveLength(2);

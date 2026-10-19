@@ -7,6 +7,8 @@ import tailwindcss from "@tailwindcss/vite";
 // Prod: `npm run build` -> dist/, served by the backend itself.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Fonts ship as real files: the server's Content-Security-Policy (default-src 'self') blocks data: URIs.
+  build: { assetsInlineLimit: (file: string) => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined) },
   server: {
     port: 5173,
     proxy: {

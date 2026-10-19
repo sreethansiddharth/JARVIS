@@ -15,7 +15,9 @@ function isDraftLink(url: string): boolean {
   return /^https:\/\/wa\.me\//i.test(url) || /^mailto:/i.test(url);
 }
 
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(\*[^*\s][^*\n]*?\*|_[^_\s][^_\n]*?_)|(\[[^\]\n]+\]\([^)\s]+\))/;
+// Underscore emphasis only at word boundaries (as in CommonMark), so names like is_repo or my_file_name stay intact.
+const INLINE =
+  /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*|(?<![\w])__[^_\n]+?__(?![\w]))|(\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w]))|(\[[^\]\n]+\]\([^)\s]+\))/;
 
 export function renderInline(text: string, keyBase = "i"): ReactNode[] {
   const out: ReactNode[] = [];

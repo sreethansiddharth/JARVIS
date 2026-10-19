@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ActivityLog from "../components/ActivityLog";
 import ApprovalPanel from "../components/ApprovalPanel";
 import ChatPanel from "../components/ChatPanel";
+import { HudClock, HudModule, HudStat, ReactorMark, Telemetry } from "../components/Hud";
 import MemoryPanel from "../components/MemoryPanel";
 import StatusCard from "../components/StatusCard";
 import TasksPanel from "../components/TasksPanel";
@@ -206,24 +207,44 @@ export default function Dashboard({ onSettings, onProjects, onLogout }: { onSett
 
   const pending = approvals.length;
   const show = (t: Tab) => (tab === t ? "flex" : "hidden") + " md:flex";
+  const model = status?.gemini;
+  const provider = (model?.provider ?? "AI").toUpperCase();
+  const modelTag = !model ? "LINKING" : !model.configured ? "NO MODEL" : model.reachable === false ? `${provider} DOWN` : `${provider} ONLINE`;
+  const modelTone = !model ? "muted" : !model.configured || model.reachable === false ? "danger" : "ok";
+  const memoryPanel = <MemoryPanel version={memVersion} onChanged={() => setMemVersion((v) => v + 1)} />;
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex items-center justify-between border-b border-line bg-panel px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-2">
-          <span className={`h-2.5 w-2.5 rounded-full ${ws === "up" ? "bg-ok" : ws === "down" ? "bg-danger" : "bg-warn"}`} aria-hidden />
-          <h1 className="text-base font-bold tracking-[0.25em] text-accent">JARVIS</h1>
+      <header className="relative z-10 flex items-center justify-between gap-3 border-b border-accent/20 bg-bg/60 px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-3">
+          <ReactorMark size={34} />
+          <div className="min-w-0 leading-none">
+            <h1 className="hud-title text-lg tracking-[0.35em] text-accent max-[459px]:sr-only">JARVIS</h1>
+            <p className="hud-label mt-1 hidden text-[10px] sm:block">
+              <span className={ws === "up" ? "text-ok" : ws === "down" ? "text-danger" : "text-warn"}>
+                {ws === "up" ? "Link established" : ws === "down" ? "Link lost" : "Linking"}
+              </span>
+              {status?.version ? ` / v${status.version}` : ""}
+            </p>
+          </div>
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full sm:hidden ${ws === "up" ? "bg-ok" : ws === "down" ? "bg-danger" : "bg-warn"}`}
+            aria-hidden
+          />
         </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={onProjects} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+        <div className="flex items-center gap-2 md:gap-3">
+          <button type="button" onClick={onProjects} className="hud-chip min-h-10 px-2 sm:px-3">
             Projects
           </button>
-          <button type="button" onClick={onSettings} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+          <button type="button" onClick={onSettings} className="hud-chip min-h-10 px-2 sm:px-3">
             Settings
           </button>
-          <button type="button" onClick={onLogout} className="min-h-10 rounded-lg border border-line px-3 text-sm">
+          <button type="button" onClick={onLogout} className="hud-chip min-h-10 whitespace-nowrap px-2 sm:px-3">
             Log out
           </button>
+          <div className="hidden border-l border-accent/20 pl-3 lg:block">
+            <HudClock />
+          </div>
         </div>
       </header>
 
@@ -233,54 +254,97 @@ export default function Dashboard({ onSettings, onProjects, onLogout }: { onSett
         </div>
       )}
 
-      <main className="grid min-h-0 flex-1 gap-4 p-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]">
-        <div className={`${show("chat")} min-h-0 flex-col`}>
-          <ChatPanel messages={messages} loading={chatLoading} error={chatError} onSend={send} wakeSignal={wakeSignal} />
+      <main className="hud-stage grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)] md:gap-5 md:p-5 xl:gap-8 xl:px-10 xl:py-6">
+        {/* M-01: approvals (left, tilted) */}
+        <div className={`${show("approvals")} hud-tilt-left min-h-0 flex-col md:order-1`}>
+          <HudModule
+            code="M-01 / Control"
+            title="Approvals"
+            subtitle="Nothing changes until you approve it."
+            tag={pending > 0 ? `${pending} pending` : "Clear"}
+            tagTone={pending > 0 ? "warn" : "ok"}
+            className="h-full"
+          >
+            <div className="mb-4 grid grid-cols-2 gap-3 border-b border-line pb-4">
+              <HudStat label="Pending" value={pending} tone={pending > 0 ? "warn" : "muted"} />
+              <HudStat label="Recently decided" value={tasks.length} tone="accent" />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              <ApprovalPanel
+                approvals={approvals}
+                busy={busy}
+                error={approvalError}
+                onApprove={(id, name) => withBusy([id], () => api.approve(id, name))}
+                onReject={(id) => withBusy([id], () => api.reject(id))}
+                onApproveBatch={(ids) => withBusy(ids, () => api.approveBatch(ids))}
+                autoActive={autoActive}
+                onPauseAuto={() => api.pauseAllAuto(true).then(refreshAuto).catch((e) => setApprovalError(msg(e)))}
+              />
+            </div>
+          </HudModule>
         </div>
-        <div className={`${show("approvals")} min-h-0 flex-col overflow-y-auto`}>
-          <ApprovalPanel
-            approvals={approvals}
-            busy={busy}
-            error={approvalError}
-            onApprove={(id, name) => withBusy([id], () => api.approve(id, name))}
-            onReject={(id) => withBusy([id], () => api.reject(id))}
-            onApproveBatch={(ids) => withBusy(ids, () => api.approveBatch(ids))}
-            autoActive={autoActive}
-            onPauseAuto={() => api.pauseAllAuto(true).then(refreshAuto).catch((e) => setApprovalError(msg(e)))}
-          />
+
+        {/* M-02: chat (centre, facing the user) */}
+        <div className={`${show("chat")} hud-front min-h-0 flex-col md:order-2`}>
+          <HudModule
+            code="M-02 / Comms"
+            title="Jarvis"
+            subtitle="Ask anything. Drafts, files, projects, memory."
+            tag={modelTag}
+            tagTone={modelTone}
+            className="h-full"
+          >
+            <ChatPanel messages={messages} loading={chatLoading} error={chatError} onSend={send} wakeSignal={wakeSignal} />
+          </HudModule>
         </div>
-        <div className={`${show("activity")} min-h-0 flex-col gap-4`}>
-          <StatusCard status={status} connected={ws === "up"} />
-          <TasksPanel tasks={tasks} />
-          <div className="hidden gap-2 md:flex" role="group" aria-label="Right panel">
-            {(["activity", "memory"] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => setSide(v)}
-                aria-pressed={side === v}
-                className={`min-h-10 flex-1 rounded-lg border text-sm font-semibold capitalize ${
-                  side === v ? "border-accent bg-accent/15 text-accent" : "border-line text-muted"
-                }`}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-          <div className={`min-h-0 flex-1 ${side === "memory" ? "md:hidden" : ""}`}>
-            <ActivityLog entries={activity} />
-          </div>
-          <div className={`hidden min-h-0 flex-1 ${side === "memory" ? "md:block" : ""}`}>
-            <MemoryPanel version={memVersion} onChanged={() => setMemVersion((v) => v + 1)} />
-          </div>
+
+        {/* M-03: system (right, tilted) */}
+        <div className={`${show("activity")} hud-tilt-right min-h-0 flex-col md:order-3`}>
+          <HudModule
+            code="M-03 / System"
+            title="Telemetry"
+            subtitle="Status, recent tasks and the activity log."
+            tag={ws === "up" ? "Live" : ws === "down" ? "Offline" : "Linking"}
+            tagTone={ws === "up" ? "ok" : ws === "down" ? "danger" : "warn"}
+            className="h-full"
+          >
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 [&>*]:shrink-0">
+              <StatusCard status={status} connected={ws === "up"} />
+              <div className="rounded-md border border-line bg-panel/60 p-3">
+                <Telemetry entries={activity} />
+              </div>
+              <TasksPanel tasks={tasks} />
+              <div className="hidden gap-2 md:flex" role="group" aria-label="Right panel">
+                {(["activity", "memory"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setSide(v)}
+                    aria-pressed={side === v}
+                    className={`hud-chip min-h-10 flex-1 ${side === v ? "border-accent bg-accent/15 text-accent" : "text-muted"}`}
+                  >
+                    {v}
+                  </button>
+                ))}
+              </div>
+              <div className={`flex min-h-[22rem] flex-1 flex-col ${side === "memory" ? "md:hidden" : ""}`}>
+                <ActivityLog entries={activity} />
+              </div>
+              <div className={`hidden min-h-[22rem] flex-1 ${side === "memory" ? "md:flex md:flex-col" : ""}`}>{memoryPanel}</div>
+            </div>
+          </HudModule>
         </div>
+
+        {/* phones: memory has its own tab */}
         <div className={`${tab === "memory" ? "flex" : "hidden"} min-h-0 flex-col md:hidden`}>
-          <MemoryPanel version={memVersion} onChanged={() => setMemVersion((v) => v + 1)} />
+          <HudModule code="M-04 / Recall" title="Memory" subtitle="What JARVIS remembers about you." className="h-full">
+            {memoryPanel}
+          </HudModule>
         </div>
       </main>
 
       <nav
-        className="grid grid-cols-4 border-t border-line bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="grid grid-cols-4 border-t border-accent/20 bg-bg/80 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
         aria-label="Sections"
       >
         {(["chat", "approvals", "activity", "memory"] as Tab[]).map((t) => (
@@ -289,13 +353,14 @@ export default function Dashboard({ onSettings, onProjects, onLogout }: { onSett
             type="button"
             onClick={() => setTab(t)}
             aria-current={tab === t ? "page" : undefined}
-            className={`relative min-h-14 text-sm font-semibold capitalize ${tab === t ? "text-accent" : "text-muted"}`}
+            className={`relative min-h-14 font-mono text-xs uppercase tracking-[0.18em] ${tab === t ? "hud-glow-text text-accent" : "text-muted"}`}
           >
             {t}
+            {tab === t && <span className="absolute inset-x-6 top-0 h-0.5 bg-accent shadow-[0_0_8px_var(--color-accent)]" aria-hidden />}
             {t === "approvals" && pending > 0 && (
               <span
                 aria-label={`${pending} pending`}
-                className="absolute right-[22%] top-2 min-w-5 rounded-full bg-warn px-1.5 text-center text-xs font-bold text-bg"
+                className="absolute right-[18%] top-2 min-w-5 rounded-full bg-warn px-1.5 text-center font-sans text-xs font-bold tracking-normal text-bg"
               >
                 {pending}
               </span>
