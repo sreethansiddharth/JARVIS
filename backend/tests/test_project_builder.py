@@ -206,6 +206,39 @@ def test_full_build_with_branches_merges_and_report(settings, make):
     assert (root / "v1-core" / "mod.py").is_file() and (root / "v3-ui" / "mod.py").is_file()
 
 
+def test_retry_after_failure_resumes_where_it_stopped(settings, make):
+    from backend.core.llm import LLMError
+
+    def quota(_messages):
+        raise LLMError("Groq's daily quota for this model is used up.", 429, retryable=False)
+
+    llm = ProjectLLM(plan=three_version_plan(), versions={"v2-api": [quota]})
+    c = make(llm)
+    pid = new_project(c)
+    c.post(f"/api/projects/{pid}/approve-plan", headers=H)
+    root = settings.jarvis_workspace / "demo-app"
+    ap = Approver(c.app.state.approvals)
+    ap.start()
+    try:
+        p = finish(c, pid)
+        assert p["status"] == "failed" and "daily quota" in p["error"]
+        assert [a["status"] for a in p["agents"]] == ["done", "failed", "planned", "planned"]
+        v1_calls = sum("FOLDER: v1-core" in s for s in llm.systems)
+        # the quota is back: retry
+        llm.versions["v2-api"] = llm.default("v2-api")
+        r = c.post(f"/api/projects/{pid}/resume", headers=H)
+        assert r.status_code == 200 and r.json()["project"]["status"] == "building"
+        p = finish(c, pid)
+    finally:
+        ap.stop()
+    assert p["status"] == "done", p["error"]
+    assert not p["error"] and [a["status"] for a in p["agents"]] == ["done"] * 4
+    assert sum("FOLDER: v1-core" in s for s in llm.systems) == v1_calls  # the finished version was not rebuilt
+    merges = git(root, "log", "main", "--merges", "--format=%s").splitlines()
+    assert len(merges) == 4 and sum("v1-core" in m for m in merges) == 1  # v1 merged once, not twice
+    assert (root / "PROJECT_REPORT.md").is_file()
+
+
 def test_merges_need_approval_and_wait(settings, make):
     c = make(ProjectLLM(plan=three_version_plan()))
     pid = new_project(c)
