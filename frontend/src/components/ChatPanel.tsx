@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "../lib/api";
+import Markdown from "../lib/markdown";
 import { loadPrefs } from "../lib/voice";
 import VoiceButton, { type VoiceDeps } from "./VoiceButton";
 
@@ -53,11 +54,11 @@ export default function ChatPanel({ messages, loading, error, onSend, wakeSignal
           ) : (
             <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
               <div
-                className={`max-w-[88%] whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed ${
-                  m.role === "user" ? "bg-accent-dim/70 text-white" : "border border-line bg-panel-2"
+                className={`max-w-[88%] break-words rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed ${
+                  m.role === "user" ? "whitespace-pre-wrap bg-accent-dim/70 text-white" : "border border-line bg-panel-2"
                 }`}
               >
-                {m.content}
+                {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
                 {m.tool_calls && m.tool_calls.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {m.tool_calls.map((t, j) => (

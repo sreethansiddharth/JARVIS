@@ -154,6 +154,8 @@ JARVIS keeps short notes about you (categories: `preference`, `project`, `decisi
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` in `.env` and restart. Without them `/api/chat` returns 503 with instructions.
 
+**Message drafts (WhatsApp / email).** Ask e.g. "send a WhatsApp to 98765 43210 saying I'm late". JARVIS never sends anything itself (the spec permanently excludes unattended sending): `draft_whatsapp` / `draft_email` build a `https://wa.me/...` or `mailto:` link, and the reply shows an **Open in WhatsApp / Open in email** button that opens the app with the draft filled in; you press Send there. Works on the PC (WhatsApp Desktop or web) and on the phone. Numbers without a country code use `JARVIS_PHONE_COUNTRY_CODE` (otherwise JARVIS asks). The activity log keeps only a masked number and the message length.
+
 **Using Groq instead of Gemini.** Set `JARVIS_LLM_PROVIDER=groq`, `GROQ_API_KEY` (starts with `gsk_`) and `GROQ_MODEL` (tested: `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`), then restart. Voice transcription then uses `GROQ_STT_MODEL` (default `whisper-large-v3-turbo`; accepts WAV, MP3, OGG, FLAC, M4A). Switch back with `JARVIS_LLM_PROVIDER=gemini`; the other provider's settings are ignored, never used as a silent fallback. A used-up daily quota (either provider) stops at once with a message saying when it resets.
 
 ```powershell

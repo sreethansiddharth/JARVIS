@@ -59,7 +59,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
                                                  threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
-    registry = build_default_registry(search_fn)
+    registry = build_default_registry(search_fn, settings.jarvis_phone_country_code)
     project_store = ProjectStore(settings.jarvis_db_path)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,

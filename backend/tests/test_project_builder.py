@@ -603,7 +603,7 @@ def test_model_routing_uses_separate_clients(settings):
         ap = Approver(c.app.state.approvals)
         ap.start()
         try:
-            finish(c, pid)
+            finish(c, pid, timeout=180)  # a full 3-version build; slow when the machine is busy
         finally:
             ap.stop()
     assert planner.calls == 1

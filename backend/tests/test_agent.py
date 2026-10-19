@@ -167,11 +167,31 @@ def test_web_search_failure_is_reported_not_crashed(settings):
 
 @pytest.mark.parametrize("status", [429, 502, 503])
 def test_llm_errors_become_clear_responses(settings, status):
-    with make_client(settings, FakeLLM([LLMError("nice message", status)])) as c:
+    with make_client(settings, FakeLLM([LLMError("nice message", status)] * 3)) as c:
+        c.app.state.agent.sleep = lambda s: None
         r = c.post("/api/chat", json={"message": "hi"}, headers=H)
         assert c.get("/api/health").status_code == 200  # server still alive
     assert r.status_code == status and r.json()["detail"] == "nice message"
     assert "llm_error" in log_text(settings)
+
+
+def test_short_rate_limit_is_waited_out_in_chat(settings):
+    llm = FakeLLM([LLMError("slow down", 429, retry_after=3.0), LLMResponse(text="hello")])
+    with make_client(settings, llm) as c:
+        slept = []
+        c.app.state.agent.sleep = slept.append
+        r = c.post("/api/chat", json={"message": "hi"}, headers=H)
+    assert r.status_code == 200 and r.json()["reply"] == "hello" and slept == [3.5]
+    assert "llm_rate_limited" in log_text(settings)
+
+
+def test_long_or_daily_limits_are_not_waited_out_in_chat(settings):
+    for err in (LLMError("slow down", 429, retry_after=45.0), LLMError("daily quota", 429, retryable=False)):
+        with make_client(settings, FakeLLM([err, LLMResponse(text="never")])) as c:
+            slept = []
+            c.app.state.agent.sleep = slept.append
+            r = c.post("/api/chat", json={"message": "hi"}, headers=H)
+        assert r.status_code == 429 and slept == []
 
 
 def test_chat_without_gemini_config_is_503(settings):
@@ -194,7 +214,7 @@ def test_system_prompt_and_only_read_tools_offered(settings):
     assert {t["name"] for t in tools} == {"list_directory", "read_file", "get_current_time", "web_search",
                                           "create_folder", "write_file", "move_path", "rename_path", "delete_path",
                                           "remember", "forget", "recall", "git_status", "git_init", "git_add", "git_commit",
-                                          "create_project", "draft_report"}
+                                          "create_project", "draft_report", "draft_whatsapp", "draft_email"}
     assert "JARVIS" in system and "never claim" in system.lower()
 
 

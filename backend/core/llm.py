@@ -8,9 +8,11 @@ from typing import Any, Protocol
 class LLMError(Exception):
     """A clear, user-presentable LLM failure. `status` is the HTTP status the API should return."""
 
-    def __init__(self, message: str, status: int = 502, retryable: bool | None = None) -> None:
+    def __init__(self, message: str, status: int = 502, retryable: bool | None = None,
+                 retry_after: float | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after  # seconds the provider asked us to wait, if it said
         # waiting a little helps with per-minute limits and overload, never with a used-up daily quota
         self.retryable = status in (429, 503) if retryable is None else retryable
 
@@ -30,7 +32,7 @@ def _rate_limit_error(text: str, provider: str = "Gemini") -> LLMError:
     wait = _retry_after_seconds(text)
     daily = "PerDay" in text or "per day" in text.lower() or (wait is not None and wait > 600)
     if not daily:
-        return LLMError(f"{provider} rate limit reached. Wait a moment and try again.", 429)
+        return LLMError(f"{provider} rate limit reached. Wait a moment and try again.", 429, retry_after=wait)
     when = f" It resets in about {max(1, round(wait / 3600))} hour(s)." if wait else ""
     return LLMError(f"{provider}'s daily quota for this model is used up." + when +
                     f" Wait, switch {provider.upper()}_MODEL in .env to another model, or upgrade the plan for the key.",
