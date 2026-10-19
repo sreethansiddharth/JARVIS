@@ -186,7 +186,7 @@ def test_short_rate_limit_is_waited_out_in_chat(settings):
 
 
 def test_long_or_daily_limits_are_not_waited_out_in_chat(settings):
-    for err in (LLMError("slow down", 429, retry_after=45.0), LLMError("daily quota", 429, retryable=False)):
+    for err in (LLMError("slow down", 429, retry_after=90.0), LLMError("daily quota", 429, retryable=False)):
         with make_client(settings, FakeLLM([err, LLMResponse(text="never")])) as c:
             slept = []
             c.app.state.agent.sleep = slept.append

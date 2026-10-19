@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = ""
     groq_stt_model: str = "whisper-large-v3-turbo"  # Groq speech-to-text model for voice input
+    # gpt-oss models on Groq: low/medium/high. Reasoning tokens count toward the free tier's 8000 tokens/minute.
+    groq_reasoning_effort: str = "low"
     jarvis_token_hash: str
     jarvis_workspace: Path
     jarvis_host: str = "127.0.0.1"

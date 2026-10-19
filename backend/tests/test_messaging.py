@@ -115,3 +115,31 @@ def test_removed_links_leave_no_debris():
     t = ("Here is the draft:\n\n**[Open email draft](mailto:r@x.com?subject=Hi there&body=Best [Your Name])**\n\n"
          "[Open email draft to r@x.com]\n\n- keep this item\n**Keep bold**\n\nThanks!")
     assert strip_model_draft_links(t) == "Here is the draft:\n\n- keep this item\n**Keep bold**\n\nThanks!"
+
+
+def test_a_described_but_missing_draft_is_corrected_once(settings):
+    # live gpt-oss once said "The draft is ready - tap the button" without calling draft_email
+    llm = FakeLLM([LLMResponse(text="I'm preparing an email draft. The draft is ready - tap the button."),
+                   LLMResponse(calls=[ToolCall("draft_email", {"to": "ravi@example.com", "subject": "Late",
+                                                               "body": "I will be late today."})]),
+                   LLMResponse(text="Your email draft is ready.")])
+    with TestClient(create_app(settings, llm=llm)) as c:
+        reply = c.post("/api/chat", json={"message": "email ravi@example.com I'm late"}, headers=H).json()["reply"]
+    assert "mailto:ravi@example.com" in reply
+    nudge = [m for m in llm.seen[1][0] if m["role"] == "user"][-1]["text"]
+    assert nudge.startswith("[System notice]") and "did not call" in nudge
+
+
+def test_the_correction_happens_at_most_once(settings):
+    llm = FakeLLM([LLMResponse(text="Your WhatsApp draft is ready, tap the button."),
+                   LLMResponse(text="Your WhatsApp draft is ready, tap the button.")])
+    with TestClient(create_app(settings, llm=llm)) as c:
+        r = c.post("/api/chat", json={"message": "whatsapp amma"}, headers=H)
+    assert r.status_code == 200 and len(llm.seen) == 2  # no loop
+
+
+def test_ordinary_replies_are_not_second_guessed(settings):
+    from backend.core.agent import claims_a_draft
+
+    assert not claims_a_draft("It's 12:49 PM.") and not claims_a_draft("I proposed a folder; approve it.")
+    assert claims_a_draft("Here's the email draft. Tap the button below.")

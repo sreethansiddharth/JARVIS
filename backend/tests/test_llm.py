@@ -11,6 +11,16 @@ def test_retry_after_parsing():
     assert round(_retry_after_seconds(DAILY)) == 19 * 3600 + 3 * 60 + 14
     assert _retry_after_seconds(MINUTE) == 41.2
     assert _retry_after_seconds("no hint here") is None
+    # Groq: "ms" is milliseconds, not minutes (misreading it made a 0.45 s wait look like a used-up daily quota)
+    assert _retry_after_seconds("Please try again in 450ms. Need more tokens?") == 0.45
+    assert _retry_after_seconds("Please try again in 2m3.5s.") == 123.5
+    assert _retry_after_seconds("Please try again in 1h0m0s.") == 3600
+
+
+def test_groq_millisecond_wait_is_a_short_retryable_limit():
+    e = _rate_limit_error("Rate limit reached for model `openai/gpt-oss-20b` on tokens per minute (TPM): Limit 8000, "
+                          "Used 7900, Requested 512. Please try again in 723ms.", "Groq")
+    assert e.retryable and e.retry_after == 0.723 and "daily" not in str(e)
 
 
 def test_daily_quota_is_not_retryable_and_says_so():

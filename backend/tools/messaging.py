@@ -79,8 +79,9 @@ def make_tools(default_country_code: str = "") -> list[Tool]:
     return [
         Tool(
             name="draft_whatsapp",
-            description=("Draft a WhatsApp message. Does NOT send it: returns a link that opens WhatsApp with the "
-                         "message filled in, and the user presses Send. Use when asked to message someone on WhatsApp."),
+            description=("Draft a WhatsApp message. Call it right away when asked to message someone on WhatsApp: "
+                         "it needs NO approval and sends nothing. The user gets a button that opens WhatsApp with the "
+                         "message filled in, and presses Send there."),
             parameters={"type": "object", "properties": {
                 "phone": {"type": "string", "description": "Recipient's number EXACTLY as the user wrote it. Do not add "
                           "a '+' or a country code yourself; the app adds the user's default country code."},
@@ -91,8 +92,8 @@ def make_tools(default_country_code: str = "") -> list[Tool]:
         ),
         Tool(
             name="draft_email",
-            description=("Draft an email. Does NOT send it: returns a link that opens the user's mail app with the "
-                         "email filled in, and the user presses Send."),
+            description=("Draft an email. Call it right away when asked to email someone: it needs NO approval and "
+                         "sends nothing. The user gets a button that opens their mail app with the email filled in."),
             parameters={"type": "object", "properties": {
                 "to": {"type": "string", "description": "Recipient email address."},
                 "subject": {"type": "string"},

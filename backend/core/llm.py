@@ -18,14 +18,14 @@ class LLMError(Exception):
 
 
 def _retry_after_seconds(text: str) -> float | None:
-    """Parse 'Please retry in 19h3m13.7s' (Gemini) / 'Please try again in 1m2.5s' (Groq)."""
+    """Parse 'Please retry in 19h3m13.7s' (Gemini) / 'Please try again in 1m2.5s' or '450ms' (Groq)."""
     import re
 
-    m = re.search(r"(?:retry|try again) in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text)
-    if not m or not m.group(1):
+    m = re.search(r"(?:retry|try again) in ((?:[\d.]+(?:ms|h|m|s))+)", text)
+    if not m:
         return None
-    parts = dict((u, float(v)) for v, u in re.findall(r"([\d.]+)([hms])", m.group(1)))
-    return parts.get("h", 0) * 3600 + parts.get("m", 0) * 60 + parts.get("s", 0)
+    scale = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+    return sum(float(v) * scale[u] for v, u in re.findall(r"([\d.]+)(ms|h|m|s)", m.group(1)))
 
 
 def _rate_limit_error(text: str, provider: str = "Gemini") -> LLMError:
@@ -216,10 +216,12 @@ def from_openai_message(msg: dict) -> LLMResponse:
 
 
 class GroqClient:
-    def __init__(self, api_key: str, model: str, base_url: str = GROQ_BASE_URL, transport=None) -> None:
+    def __init__(self, api_key: str, model: str, base_url: str = GROQ_BASE_URL, transport=None,
+                 reasoning_effort: str = "") -> None:
         import httpx
 
         self._model = model
+        self._reasoning_effort = reasoning_effort
         self._http = httpx.Client(base_url=base_url, timeout=120, transport=transport,
                                   headers={"Authorization": f"Bearer {api_key}"})
 
@@ -227,6 +229,8 @@ class GroqClient:
         import httpx
 
         body: dict = {"model": self._model, "messages": to_openai_messages(messages, system)}
+        if self._reasoning_effort and self._model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = self._reasoning_effort
         if tools:
             body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                                "parameters": t["parameters"]}} for t in tools]
@@ -249,5 +253,6 @@ def make_llm(settings, model: str | None = None) -> LLMClient | None:
     if not settings.llm_configured:
         return None
     if settings.jarvis_llm_provider == "groq":
-        return GroqClient(settings.groq_api_key, model or settings.groq_model)
+        return GroqClient(settings.groq_api_key, model or settings.groq_model,
+                          reasoning_effort=settings.groq_reasoning_effort)
     return GeminiClient(settings.gemini_api_key, model or settings.gemini_model)
