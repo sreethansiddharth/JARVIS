@@ -16,13 +16,13 @@ from ..core.approvals import ApprovalService
 from ..core.config import PROJECT_ROOT, VERSION, Settings, load_settings_or_exit
 from ..core.db import init_db
 from ..core.events import EventHub
-from ..core.llm import GeminiClient
+from ..core.llm import make_llm
 from ..core.project_builder import ProjectBuilder
 from ..core.project_runtime import Runtime
 from ..core.projects import ProjectStore
 from ..core.logger import ActivityLogger, Redactor
 from ..memory.store import MemoryStore
-from ..voice.stt import GeminiTranscriber
+from ..voice.stt import make_transcriber
 from ..voice.wakeword import WakeWordService
 from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
@@ -43,16 +43,17 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     init_db(settings.jarvis_db_path)
     redactor = Redactor()
     redactor.add_secret(settings.gemini_api_key)
+    redactor.add_secret(settings.groq_api_key)
     redactor.add_secret(settings.jarvis_token_hash)
     logger = ActivityLogger(settings.jarvis_log_dir, settings.jarvis_db_path, redactor)
     hub = EventHub()
     logger.add_listener(lambda entry: hub.publish({"type": "activity", "entry": entry}))
 
-    if llm is None and settings.gemini_api_key and settings.gemini_model:
-        llm = GeminiClient(settings.gemini_api_key, settings.gemini_model)
+    if llm is None:
+        llm = make_llm(settings)
     memory = MemoryStore(settings.jarvis_db_path, logger)
-    if transcriber is None and settings.gemini_api_key and settings.gemini_model:
-        transcriber = GeminiTranscriber(settings.gemini_api_key, settings.gemini_model)
+    if transcriber is None:
+        transcriber = make_transcriber(settings)
     wake = None
     if settings.jarvis_wake_word:  # optional and OFF by default; a detection only tells the dashboard to start listening
         wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
@@ -69,9 +70,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     # Project Builder: one model client per role (planner / builder / integration), so a stronger model can be routed
     # to planning and integration. Roles without their own model fall back to the main one.
-    if project_llms is None and settings.gemini_api_key and settings.gemini_model:
+    if project_llms is None and settings.llm_configured:
         def _role(model: str):
-            return GeminiClient(settings.gemini_api_key, model or settings.gemini_model)
+            return make_llm(settings, model or None)
         project_llms = {"planner": _role(settings.jarvis_model_planner), "builder": _role(settings.jarvis_model_builder),
                         "integration": _role(settings.jarvis_model_integration)}
     builder = None
@@ -99,7 +100,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         if wake:
             wake.start()
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
-                   port=settings.jarvis_port, gemini_configured=agent is not None,
+                   port=settings.jarvis_port, llm_provider=settings.jarvis_llm_provider, llm_configured=agent is not None,
                    workspace=str(settings.jarvis_workspace))
         if not is_loopback(settings.jarvis_host):
             logger.log("network_exposure_warning", f"Configured to listen on {settings.jarvis_host}: reachable from "
@@ -154,7 +155,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         return {
             "status": "ok", "version": VERSION, "uptime_seconds": uptime(),
             "pending_approvals": len(approval_service.list("pending")),
-            "gemini": {"configured": agent is not None, **llm_status},
+            "gemini": {"configured": agent is not None, "provider": settings.llm_provider_label, **llm_status},
         }
 
     # Everything else under /api requires auth.

@@ -1,4 +1,4 @@
-"""Thin LLM interface so the agent can be tested with a fake client. Gemini implementation below."""
+"""Thin LLM interface so the agent can be tested with a fake client. Gemini and Groq implementations below."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,24 +16,24 @@ class LLMError(Exception):
 
 
 def _retry_after_seconds(text: str) -> float | None:
-    """Parse Gemini's 'Please retry in 19h3m13.7s' / 'retry in 41.2s' hint."""
+    """Parse 'Please retry in 19h3m13.7s' (Gemini) / 'Please try again in 1m2.5s' (Groq)."""
     import re
 
-    m = re.search(r"retry in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text)
+    m = re.search(r"(?:retry|try again) in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text)
     if not m or not m.group(1):
         return None
     parts = dict((u, float(v)) for v, u in re.findall(r"([\d.]+)([hms])", m.group(1)))
     return parts.get("h", 0) * 3600 + parts.get("m", 0) * 60 + parts.get("s", 0)
 
 
-def _rate_limit_error(text: str) -> LLMError:
+def _rate_limit_error(text: str, provider: str = "Gemini") -> LLMError:
     wait = _retry_after_seconds(text)
     daily = "PerDay" in text or "per day" in text.lower() or (wait is not None and wait > 600)
     if not daily:
-        return LLMError("Gemini rate limit reached. Wait a moment and try again.", 429)
+        return LLMError(f"{provider} rate limit reached. Wait a moment and try again.", 429)
     when = f" It resets in about {max(1, round(wait / 3600))} hour(s)." if wait else ""
-    return LLMError("Gemini's daily quota for this model is used up." + when +
-                    " Wait, switch GEMINI_MODEL in .env to another model, or enable billing for the key.",
+    return LLMError(f"{provider}'s daily quota for this model is used up." + when +
+                    f" Wait, switch {provider.upper()}_MODEL in .env to another model, or upgrade the plan for the key.",
                     429, retryable=False)
 
 
@@ -126,3 +126,126 @@ class GeminiClient:
                  for p in cand.content.parts if p.function_call]
         text = "".join(p.text for p in cand.content.parts if p.text and not getattr(p, "thought", False))
         return LLMResponse(text=text, calls=calls, raw=cand.content)
+
+
+# ---------------------------------------------------------------- Groq (OpenAI-compatible chat completions)
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+
+def map_groq_error(status: int, body: str) -> LLMError:
+    """Turn a Groq HTTP error into a clear, user-presentable LLMError."""
+    if status == 429:
+        return _rate_limit_error(body, "Groq")
+    if status == 413:
+        return LLMError("The request is too large for this Groq model's per-minute token limit. "
+                        "Try a model with higher limits, or ask for something smaller.", 413, retryable=False)
+    if status == 400 and ("tool_use_failed" in body or "failed_generation" in body):
+        # the model produced a malformed tool call; asking again usually works
+        return LLMError("Groq's model produced an invalid tool call. Try again.", 502, retryable=True)
+    if status in (401, 403):
+        return LLMError("Groq rejected the API key. Check GROQ_API_KEY in .env.", 502)
+    if status in (400, 404):
+        return LLMError("Groq rejected the request. Check GROQ_MODEL in .env.", 502)
+    if status >= 500:
+        return LLMError(f"Groq service error ({status}). Try again shortly.", 503)
+    return LLMError(f"Groq error ({status}).", 502)
+
+
+def to_openai_messages(messages: list[dict], system: str) -> list[dict]:
+    """Neutral messages -> OpenAI chat format. Tool results are matched to their call ids by name, in order;
+    any call left without a result gets a placeholder (the API rejects unanswered tool calls)."""
+    import json
+
+    out: list[dict] = [{"role": "system", "content": system}] if system else []
+    open_calls: list[tuple[str, str]] = []  # (id, name) still waiting for a result
+    turn = 0
+
+    def close_open() -> None:
+        for cid, _name in open_calls:
+            out.append({"role": "tool", "tool_call_id": cid, "content": json.dumps({"ok": False, "error": "not run"})})
+        open_calls.clear()
+
+    for m in messages:
+        if m["role"] == "tool":
+            idx = next((i for i, (_, n) in enumerate(open_calls) if n == m["name"]), None)
+            if idx is None:  # a result with no matching call: pass it on as plain context
+                close_open()
+                out.append({"role": "user", "content": f"[{m['name']} result] " + json.dumps(m["result"], default=str)})
+                continue
+            cid, _ = open_calls.pop(idx)
+            out.append({"role": "tool", "tool_call_id": cid, "content": json.dumps(m["result"], default=str)})
+            continue
+        close_open()
+        if m["role"] == "user":
+            out.append({"role": "user", "content": m["text"]})
+            continue
+        calls = m.get("calls") or []
+        raw = m.get("raw") if isinstance(m.get("raw"), dict) else {}
+        raw_ids = [c.get("id") for c in raw.get("tool_calls") or []]
+        turn += 1
+        msg: dict = {"role": "assistant", "content": m.get("text") or ""}
+        if calls:
+            tcs = []
+            for j, c in enumerate(calls):
+                cid = raw_ids[j] if j < len(raw_ids) and raw_ids[j] else f"call_{turn}_{j}"
+                tcs.append({"id": cid, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args)}})
+                open_calls.append((cid, c.name))
+            msg["tool_calls"] = tcs
+        out.append(msg)
+    close_open()
+    return out
+
+
+def from_openai_message(msg: dict) -> LLMResponse:
+    import json
+
+    calls = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except ValueError:
+            args = {}
+        calls.append(ToolCall(fn.get("name", ""), args if isinstance(args, dict) else {}))
+    text = msg.get("content") or ""
+    if not text and not calls:
+        text = "(The model returned no response.)"
+    return LLMResponse(text=text, calls=calls, raw={"tool_calls": [{"id": tc.get("id")} for tc in msg.get("tool_calls") or []]})
+
+
+class GroqClient:
+    def __init__(self, api_key: str, model: str, base_url: str = GROQ_BASE_URL, transport=None) -> None:
+        import httpx
+
+        self._model = model
+        self._http = httpx.Client(base_url=base_url, timeout=120, transport=transport,
+                                  headers={"Authorization": f"Bearer {api_key}"})
+
+    def generate(self, messages: list[dict], tools: list[dict], system: str) -> LLMResponse:
+        import httpx
+
+        body: dict = {"model": self._model, "messages": to_openai_messages(messages, system)}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                               "parameters": t["parameters"]}} for t in tools]
+            body["tool_choice"] = "auto"
+        try:
+            r = self._http.post("/chat/completions", json=body)
+        except httpx.HTTPError as e:
+            raise LLMError(f"Could not reach Groq ({type(e).__name__}). Check your connection.", 503) from None
+        if r.status_code != 200:
+            raise map_groq_error(r.status_code, r.text[:2000])
+        try:
+            msg = r.json()["choices"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return LLMResponse(text="(The model returned no response.)")
+        return from_openai_message(msg)
+
+
+def make_llm(settings, model: str | None = None) -> LLMClient | None:
+    """The chat/agent client for the configured provider (optionally a different model), or None if not configured."""
+    if not settings.llm_configured:
+        return None
+    if settings.jarvis_llm_provider == "groq":
+        return GroqClient(settings.groq_api_key, model or settings.groq_model)
+    return GeminiClient(settings.gemini_api_key, model or settings.gemini_model)

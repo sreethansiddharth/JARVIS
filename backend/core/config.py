@@ -21,8 +21,13 @@ class Settings(BaseSettings):
         env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", case_sensitive=False
     )
 
+    # Which model provider answers chat, plans and builds projects: "gemini" (default) or "groq".
+    jarvis_llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = ""
+    groq_api_key: str = ""
+    groq_model: str = ""
+    groq_stt_model: str = "whisper-large-v3-turbo"  # Groq speech-to-text model for voice input
     jarvis_token_hash: str
     jarvis_workspace: Path
     jarvis_host: str = "127.0.0.1"
@@ -34,7 +39,7 @@ class Settings(BaseSettings):
     jarvis_auto_approve_daily_cap: int = 200  # max auto-approved Tier 1 actions per project per day
     jarvis_agent_max_tool_calls: int = 40  # tool calls one sub-agent may make
     jarvis_check_timeout_seconds: int = 180  # a single check command may run this long
-    # Optional per-role model routing. Empty = use GEMINI_MODEL. Routing to an external coding tool is not implemented.
+    # Optional per-role model routing (for the active provider). Empty = use GEMINI_MODEL / GROQ_MODEL. Routing to an external coding tool is not implemented.
     jarvis_model_planner: str = ""
     jarvis_model_builder: str = ""
     jarvis_model_integration: str = ""
@@ -69,6 +74,14 @@ class Settings(BaseSettings):
     def _workspace(cls, v: Path) -> Path:
         return Path(v).expanduser().resolve()
 
+    @field_validator("jarvis_llm_provider")
+    @classmethod
+    def _provider(cls, v: str) -> str:
+        v = (v or "gemini").strip().lower()
+        if v not in ("gemini", "groq"):
+            raise ValueError("must be 'gemini' or 'groq'")
+        return v
+
     @field_validator("jarvis_host")
     @classmethod
     def _host(cls, v: str) -> str:
@@ -83,6 +96,28 @@ class Settings(BaseSettings):
         if self.jarvis_host.lower().strip("[]") not in ("127.0.0.1", "::1", "localhost") and not self.jarvis_token_hash:
             raise ValueError("refusing to bind to a non-loopback host without JARVIS_TOKEN_HASH")
         return self
+
+    # ---- the active model provider ----
+    @property
+    def llm_provider_label(self) -> str:
+        return "Groq" if self.jarvis_llm_provider == "groq" else "Gemini"
+
+    @property
+    def llm_api_key(self) -> str:
+        return self.groq_api_key if self.jarvis_llm_provider == "groq" else self.gemini_api_key
+
+    @property
+    def llm_model(self) -> str:
+        return self.groq_model if self.jarvis_llm_provider == "groq" else self.gemini_model
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key and self.llm_model)
+
+    @property
+    def llm_env_hint(self) -> str:
+        p = self.jarvis_llm_provider.upper()
+        return f"{p}_API_KEY and {p}_MODEL in .env (JARVIS_LLM_PROVIDER={self.jarvis_llm_provider})"
 
     @property
     def allowed_origins(self) -> list[str]:

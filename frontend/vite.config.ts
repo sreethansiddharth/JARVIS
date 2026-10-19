@@ -19,5 +19,6 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.{ts,tsx}"],
     globals: true,
+    testTimeout: 15000, // jsdom UI flows can exceed 5 s when all files run in parallel
   },
 });

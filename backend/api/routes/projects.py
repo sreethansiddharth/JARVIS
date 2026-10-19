@@ -40,7 +40,7 @@ class PauseAutoIn(BaseModel):
 def _builder(request: Request):
     b = request.app.state.builder
     if b is None:
-        raise HTTPException(503, "The Project Builder needs the Gemini API key and model in .env.")
+        raise HTTPException(503, f"The Project Builder needs an AI model: set {request.app.state.settings.llm_env_hint}.")
     return b
 
 

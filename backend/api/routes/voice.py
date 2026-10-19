@@ -27,7 +27,7 @@ async def transcribe(request: Request):
         raise HTTPException(429, "Too many voice requests. Wait a minute and try again.")
     transcriber = app.state.transcriber
     if transcriber is None:
-        raise HTTPException(503, "Server-side transcription needs Gemini: set GEMINI_API_KEY and GEMINI_MODEL in .env.")
+        raise HTTPException(503, f"Server-side transcription needs an AI model: set {app.state.settings.llm_env_hint}.")
     try:
         mime = normalise_mime(request.headers.get("content-type"))
         declared = request.headers.get("content-length")

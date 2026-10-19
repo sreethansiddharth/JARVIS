@@ -18,7 +18,7 @@ class ChatIn(BaseModel):
 def chat(body: ChatIn, request: Request):
     agent = request.app.state.agent
     if agent is None:
-        raise HTTPException(503, "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL in .env, then restart.")
+        raise HTTPException(503, f"No AI model is configured. Set {request.app.state.settings.llm_env_hint}, then restart.")
     try:
         result = agent.run_turn(body.message.strip(), input_mode=body.input)
     except LLMError as e:

@@ -72,9 +72,9 @@ export function explainUnavailable(pref: VoiceInputPref, caps: Caps, serverAvail
   if (pref === "browser") return "This browser has no speech recognition. Try Voice input: Auto or Server in Settings.";
   if (pref === "server") {
     if (!caps.recording) return "This browser cannot record audio.";
-    return "Server transcription is not available. Set GEMINI_API_KEY and GEMINI_MODEL in .env.";
+    return "Server transcription is not available. Set up an AI model in .env (GEMINI_* or GROQ_* settings).";
   }
-  if (caps.recording && !serverAvailable) return "Voice input needs Gemini configured on the server (GEMINI_API_KEY, GEMINI_MODEL).";
+  if (caps.recording && !serverAvailable) return "Voice input needs an AI model configured on the server (GEMINI_* or GROQ_* settings in .env).";
   return "Voice input is not supported in this browser.";
 }
 

@@ -45,7 +45,7 @@ def test_status_requires_auth_and_reports_state(client):
     assert client.get("/api/status").status_code == 401
     body = client.get("/api/status", headers=H).json()
     assert body["status"] == "ok" and body["pending_approvals"] == 0
-    assert body["gemini"] == {"configured": True, "reachable": None, "last_check": None}
+    assert body["gemini"] == {"configured": True, "provider": "Gemini", "reachable": None, "last_check": None}
     client.post("/api/chat", json={"message": "hi"}, headers=H)
     g = client.get("/api/status", headers=H).json()["gemini"]
     assert g["reachable"] is True and g["last_check"]

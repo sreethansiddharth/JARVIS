@@ -33,7 +33,7 @@ export default function StatusCard({ status, connected }: { status: StatusInfo |
           </dd>
         </div>
         <div className="flex items-center justify-between">
-          <dt>Gemini</dt>
+          <dt>{g?.provider ?? "AI model"}</dt>
           <dd className="flex items-center gap-2">
             <Dot on={g ? (g.configured ? g.reachable : false) : null} />
             {!g ? "Unknown" : !g.configured ? "Not configured" : g.reachable === null ? "Not checked yet" : g.reachable ? "Reachable" : "Unreachable"}

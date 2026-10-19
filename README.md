@@ -40,7 +40,7 @@ Open http://127.0.0.1:5000 and sign in with your token. For UI development run `
 - **Live updates:** `/ws` pushes activity entries and chat replies; the first frame must be `{"type":"auth","token":...}` (the token is never in the URL). The client reconnects with 1s -> 15s backoff and shows a "Connection lost" banner while down.
 - **PWA:** `manifest.json` + icons + a service worker that caches the app shell only (never `/api` or `/ws`). Chrome/Edge show "Install app"; on iPhone use Share -> Add to Home Screen (needs HTTPS, see v0.5).
 - **Tests:** `npm test` (Vitest) and the browser e2e `npm run e2e` (needs Edge + a built frontend; drives a demo server with a scripted fake model, no Gemini key).
-- `GET /api/status` feeds the status card. "Gemini reachable" reflects the outcome of the most recent model call (no extra API calls are made).
+- `GET /api/status` feeds the status card. The model row (labelled Gemini or Groq) reflects the outcome of the most recent model call (no extra API calls are made).
 
 ## Use from iPhone (v0.5)
 
@@ -99,7 +99,7 @@ No administrator rights or password are needed. Check it worked: open `http://12
 | Method | How it works | Notes |
 |---|---|---|
 | **Browser speech recognition** | The browser's built-in recogniser (Web Speech API). | Fast, no server call. Audio goes to the browser vendor's speech service (Apple / Google). Unreliable in iPhone home-screen apps. |
-| **Record and transcribe on the server** | Records audio, converts it to 16 kHz WAV in the browser, uploads it to `POST /api/voice/transcribe`, which has Gemini transcribe it. | Works wherever the microphone does, including iPhone home-screen apps. Needs `GEMINI_API_KEY`/`GEMINI_MODEL`. Audio is sent to Gemini (like chat), never stored; only its size is logged. Max 60 s / 10 MB, 20 requests per minute. |
+| **Record and transcribe on the server** | Records audio, converts it to 16 kHz WAV in the browser, uploads it to `POST /api/voice/transcribe`, which has the model provider transcribe it (Gemini, or Whisper on Groq). | Works wherever the microphone does, including iPhone home-screen apps. Needs the active provider configured. Audio is sent to that provider (like chat), never stored; only its size is logged. Max 60 s / 10 MB, 20 requests per minute. |
 
 **Auto** (default) uses the browser recogniser when there is one and falls back to the server; inside an **iPhone home-screen app** it prefers the server method. Settings shows what *this device* supports and what Auto would pick. Microphone use needs HTTPS (or localhost): see "Use from iPhone".
 
@@ -154,6 +154,8 @@ JARVIS keeps short notes about you (categories: `preference`, `project`, `decisi
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` in `.env` and restart. Without them `/api/chat` returns 503 with instructions.
 
+**Using Groq instead of Gemini.** Set `JARVIS_LLM_PROVIDER=groq`, `GROQ_API_KEY` (starts with `gsk_`) and `GROQ_MODEL` (tested: `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`), then restart. Voice transcription then uses `GROQ_STT_MODEL` (default `whisper-large-v3-turbo`; accepts WAV, MP3, OGG, FLAC, M4A). Switch back with `JARVIS_LLM_PROVIDER=gemini`; the other provider's settings are ignored, never used as a silent fallback. A used-up daily quota (either provider) stops at once with a message saying when it resets.
+
 ```powershell
 curl -X POST http://127.0.0.1:5000/api/chat -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d "{\"message\": \"what files are in my workspace?\"}"
 ```
@@ -183,7 +185,7 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 - `backend/core/approvals.py` - pending queue, approve/reject/batch, expiry
 - `backend/tools/file_writes.py` - write tools (`prepare_*` builds summary/preview with no side effects, `do_*` executes)
 
-- `backend/core/agent.py`, `llm.py` - agent loop and Gemini wrapper (`LLMClient` interface, faked in tests)
+- `backend/core/agent.py`, `llm.py` - agent loop and the Gemini / Groq clients (`LLMClient` interface, `make_llm` picks the provider; faked in tests)
 - `backend/tools/` - `registry.py` (schema validation, risk levels; non-`read` tools are refused until v0.3), `files.py`, `system.py`, `web.py`
 - `backend/api/routes/chat.py`
 
@@ -197,7 +199,7 @@ Tiers (assigned in `security/policy.py`, never by the model): **1** new file/fol
 
 ## Project Builder (v1.4)
 
-Describe a project and JARVIS plans it, builds it version by version with one sub-agent per version, integrates the pieces, and writes a report. **Needs the Gemini key and model in `.env`** (tests use scripted models). Open it with the **Projects** button.
+Describe a project and JARVIS plans it, builds it version by version with one sub-agent per version, integrates the pieces, and writes a report. **Needs a configured model provider in `.env`** (Gemini or Groq) (tests use scripted models). Open it with the **Projects** button.
 
 1. **Plan.** A planner agent turns your description into a *Project Plan*: versions (name, folder, scope, deliverables, `depends_on`, checks, acceptance criteria, optional web `render` entry) plus integration checks. Code validates it (safe folder names, no dependency cycles, every check on the whitelist). You can rename, remove, reorder and edit scope before anything exists on disk.
 2. **Approve the plan.** This is the one batch approval: it creates `<workspace>/<name>/` with `PLAN.json`, `.gitignore`, a git repo (`main`) and the first commit. Before this, **nothing** is written.
@@ -206,13 +208,13 @@ Describe a project and JARVIS plans it, builds it version by version with one su
 5. **Git.** After a version's checks pass, one approval creates the branch `version/<folder>` and commits that folder. After every version, the integration agent checks the interfaces, runs the full suite, writes `INTEGRATION_REPORT.md` and `PROJECT_REPORT.md`, commits them on `integration/final`, and then each branch is merged into `main` with **its own Safe-mode approval**. Nothing is ever pushed (there is no remote, and `push` is not a command JARVIS can run).
 6. **Controls.** Pause (takes effect at the next step), Resume, Cancel (keeps every file, lists what was created, rejects pending actions), a model-call **budget** (default 300; the build pauses when it is used up and *Continue* adds calls), and a restart pauses a running build until you press Resume.
 
-**Check whitelist (`security/policy.py::parse_check_command`).** Only `pytest [-q|-x|-v|-vv|--maxfail=N] [relative paths]`, `python -m py_compile <relative .py files>`, `npm test` and `npm run build`. No shell characters, no other programs, no absolute paths or `..`. A plan containing anything else is rejected at planning, at editing and again at approval. Checks run with `shell=False`, in the version's folder, a 180 s timeout, and a sanitized environment (no JARVIS or Gemini variables).
+**Check whitelist (`security/policy.py::parse_check_command`).** Only `pytest [-q|-x|-v|-vv|--maxfail=N] [relative paths]`, `python -m py_compile <relative .py files>`, `npm test` and `npm run build`. No shell characters, no other programs, no absolute paths or `..`. A plan containing anything else is rejected at planning, at editing and again at approval. Checks run with `shell=False`, in the version's folder, a 180 s timeout, and a sanitized environment (no JARVIS, Gemini or Groq variables).
 
 **Installs.** `project_install` (internal tool): pip into the project's own `.venv` with `--only-binary=:all:`, or `npm install --save-exact --ignore-scripts`. Exact versions only (no ranges, `latest`, URLs or git refs). Tier 2 but always Safe mode (it reaches the network), one package per approval.
 
 **Auto-approval (off by default).** Per project, turned on with an explicit confirmation. It approves only *creating a new file or folder inside that project* when the action is Tier 1 (so never a sensitive folder or content), never modifications, deletes, moves, installs, git commits, merges or anything outside the project folder. Each one is logged as `auto-approved` (filter in the Activity tab), capped at 200 per day per project (`JARVIS_AUTO_APPROVE_DAILY_CAP`). **Pause auto-approval** is on the project page and in a banner on the Approvals tab (pauses it for all projects immediately).
 
-**Model routing.** `JARVIS_MODEL_PLANNER`, `JARVIS_MODEL_BUILDER`, `JARVIS_MODEL_INTEGRATION` choose a Gemini model per role (empty = `GEMINI_MODEL`). `JARVIS_EXTERNAL_CODING_TOOL` is reserved and **not implemented**.
+**Model routing.** `JARVIS_MODEL_PLANNER`, `JARVIS_MODEL_BUILDER`, `JARVIS_MODEL_INTEGRATION` choose a model of the active provider per role (empty = `GEMINI_MODEL` / `GROQ_MODEL`). `JARVIS_EXTERNAL_CODING_TOOL` is reserved and **not implemented**.
 
 API: `POST /api/projects`, `GET /api/projects[/{id}]`, `POST /api/projects/{id}/plan|approve-plan|pause|resume|cancel|continue|auto-approve|auto-approve/pause`, `POST /api/projects/auto-approve/pause-all`, `GET /api/projects/{id}/logs|files|screenshots/{name}`. Rendered web versions are screenshotted with headless Edge/Chrome if one is installed (skipped, and noted in the report, otherwise).
 
@@ -228,6 +230,7 @@ API: `POST /api/projects`, `GET /api/projects[/{id}]`, `POST /api/projects/{id}/
 - **Web search** uses the `ddgs` package (DuckDuckGo, no API key). Results are flagged `untrusted_content` and the system prompt tells the model to treat them as data. Swap `search_fn` in `create_app` to use another provider.
 - **Binary files** are rejected by extension and by NUL-byte / invalid-UTF-8 detection.
 - **Gemini SDK:** `google-genai`. Provider-native model messages are replayed within a turn (needed for Gemini thought signatures); only plain text is persisted between turns.
+- **Groq:** called over its OpenAI-compatible REST API with `httpx` (no extra package). Tool results are matched to call ids by name, and any tool call left unanswered gets a placeholder result, because that API rejects unanswered calls.
 - **Write/dangerous tools** are refused by the registry until the approval gate exists (fail closed).
 - **Project folder** = a top-level folder of the workspace. A new top-level folder or any new file below one is Tier 1; a file directly in the workspace root is Tier 3 (outside project folders).
 - **Phone numbers / emails in any content** force Tier 3, even in READMEs (the spec lists them for personal records; I chose the stricter reading). Expect extra Safe-mode prompts for files containing a contact email.

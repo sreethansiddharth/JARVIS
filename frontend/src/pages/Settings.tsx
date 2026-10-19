@@ -142,7 +142,7 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
           >
             <option value="auto">Auto (recommended)</option>
             <option value="browser">Browser speech recognition</option>
-            <option value="server">Record and transcribe on the server (Gemini)</option>
+            <option value="server">Record and transcribe on the server</option>
           </select>
         </label>
         <p className="mt-1 text-xs text-muted" data-testid="voice-diagnostics">

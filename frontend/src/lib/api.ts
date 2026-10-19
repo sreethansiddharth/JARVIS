@@ -155,7 +155,7 @@ export interface StatusInfo {
   version: string;
   uptime_seconds: number;
   pending_approvals: number;
-  gemini: { configured: boolean; reachable: boolean | null; last_check: string | null };
+  gemini: { configured: boolean; provider?: string; reachable: boolean | null; last_check: string | null };
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

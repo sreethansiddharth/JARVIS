@@ -55,8 +55,8 @@ describe("chooseVoiceInput", () => {
   it("explains why voice is unavailable", () => {
     expect(explainUnavailable("auto", caps({ secure: false }), true)).toMatch(/HTTPS/);
     expect(explainUnavailable("browser", caps({ speechRecognition: false }), true)).toMatch(/no speech recognition/);
-    expect(explainUnavailable("server", caps(), false)).toMatch(/GEMINI_API_KEY/);
-    expect(explainUnavailable("auto", caps({ speechRecognition: false }), false)).toMatch(/Gemini/);
+    expect(explainUnavailable("server", caps(), false)).toMatch(/GROQ_\*/);
+    expect(explainUnavailable("auto", caps({ speechRecognition: false }), false)).toMatch(/AI model/);
     expect(explainUnavailable("auto", caps({ speechRecognition: false, recording: false }), true)).toMatch(/not supported/);
   });
 });
@@ -304,7 +304,7 @@ describe("VoiceButton (server transcription)", () => {
     });
     render(<VoiceButton onTranscript={vi.fn()} deps={deps} />);
     await userEvent.click(screen.getByRole("button", { name: "Tap to speak" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Gemini/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/AI model/);
   });
 });
 
