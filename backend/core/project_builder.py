@@ -77,7 +77,9 @@ class ProjectBuilder:
             t.join(timeout)
 
     def _fail(self, pid: str, message: str) -> None:
-        self.store.update(pid, status="failed", error=message[:1000], waiting=None)
+        if not self.store.update(pid, unless_status=("cancelled",), status="failed", error=message[:1000], waiting=None):
+            self._mark_cancelled(pid)  # the user cancelled; the failure is just the fallout of that
+            return
         self.store.log(pid, None, f"Build stopped: {message}", "error")
         self.rt.logger.log("project_failed", f"{self._get(pid)['name']}: {message[:200]}", project_id=pid)
 
@@ -117,7 +119,8 @@ class ProjectBuilder:
             return self._fail(pid, str(e))
         except Exception as e:  # noqa: BLE001 - model/network errors
             return self._fail(pid, f"Planning failed ({type(e).__name__}: {str(e)[:200]})")
-        self.store.update(pid, name=plan["name"], plan=plan, status="plan_review")
+        if not self.store.update(pid, unless_status=("cancelled",), name=plan["name"], plan=plan, status="plan_review"):
+            return
         self.store.log(pid, None, f"Plan ready: {len(plan['versions'])} version(s). Review and approve it to start.")
         self.rt.logger.log("project_plan_ready", f"{plan['name']}: plan ready for review", project_id=pid)
 
@@ -200,11 +203,13 @@ class ProjectBuilder:
             self._run_agent(pid, agent)
         integ = next(a for a in agents if a["kind"] == "integration")
         if integ["status"] != "done":
-            self.store.update(pid, status="integrating")
+            if not self.store.update(pid, unless_status=("cancelled",), status="integrating"):
+                raise BuildCancelled()
             self.store.update_agent(integ["id"], status="planned", error=None, fix_attempts=0)
             agent = IntegrationAgent(self.rt, ctl, self._get(pid), self.store.get_agent(integ["id"]), plan)
             self._run_agent(pid, agent)
-        self.store.update(pid, status="done", waiting=None)
+        if not self.store.update(pid, unless_status=("cancelled",), status="done", waiting=None):
+            raise BuildCancelled()
         self.store.log(pid, None, "Project complete.")
         self.rt.logger.log("project_done", f"{p['name']}: build complete", project_id=pid)
 

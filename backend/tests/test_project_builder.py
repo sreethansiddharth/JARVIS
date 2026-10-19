@@ -391,6 +391,19 @@ def test_cancel_keeps_files_and_lists_them(settings, make):
     assert not (root / "v2-api").exists()  # no further work happened
 
 
+def test_failure_after_cancel_keeps_cancelled(settings, make):
+    # an agent can fail as a side effect of cancel (its pending action got rejected);
+    # that late failure must not turn a cancelled project into a failed one
+    c = make(ProjectLLM(plan=three_version_plan()))
+    pid = new_project(c)
+    c.post(f"/api/projects/{pid}/approve-plan", headers=H)
+    assert c.post(f"/api/projects/{pid}/cancel", headers=H).json()["project"]["status"] == "cancelled"
+    b = c.app.state.builder
+    b._fail(pid, "Your action was rejected.")
+    b.store.update(pid, unless_status=("cancelled",), status="done")
+    assert proj(c, pid)["status"] == "cancelled" and not proj(c, pid)["error"]
+
+
 # ---------------------------------------------------------------- careful vs standard
 def test_careful_vs_standard_modes(settings, make):
     c = make(ProjectLLM(plan=three_version_plan()))

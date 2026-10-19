@@ -52,9 +52,10 @@ class ProjectStore:
             rows = conn.execute("SELECT * FROM projects ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [self._project(r) for r in rows]
 
-    def update(self, project_id: str, **fields: Any) -> None:
+    def update(self, project_id: str, *, unless_status: tuple[str, ...] = (), **fields: Any) -> bool:
+        """Update fields; with ``unless_status``, skip (atomically) if the project is in one of those states."""
         if not fields:
-            return
+            return False
         cols = []
         vals: list[Any] = []
         for k, v in fields.items():
@@ -66,8 +67,12 @@ class ProjectStore:
             vals.append(v)
         cols.append("updated_at = ?")
         vals += [_now(), project_id]
+        where = "id = ?"
+        if unless_status:
+            where += f" AND status NOT IN ({', '.join('?' * len(unless_status))})"
+            vals += list(unless_status)
         with connect(self.db_path) as conn:
-            conn.execute(f"UPDATE projects SET {', '.join(cols)} WHERE id = ?", vals)
+            return conn.execute(f"UPDATE projects SET {', '.join(cols)} WHERE {where}", vals).rowcount > 0
 
     def add_calls(self, project_id: str, n: int = 1) -> None:
         with connect(self.db_path) as conn:
