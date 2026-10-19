@@ -34,7 +34,7 @@ class RetryingLLM:
             try:
                 return self.llm.generate(messages, tools, system)
             except LLMError as e:
-                if e.status not in (429, 503) or i == len(self.delays):
+                if not e.retryable or i == len(self.delays):
                     raise
                 self.sleep(self.delays[i])
 

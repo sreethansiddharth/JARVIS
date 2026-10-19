@@ -8,9 +8,33 @@ from typing import Any, Protocol
 class LLMError(Exception):
     """A clear, user-presentable LLM failure. `status` is the HTTP status the API should return."""
 
-    def __init__(self, message: str, status: int = 502) -> None:
+    def __init__(self, message: str, status: int = 502, retryable: bool | None = None) -> None:
         super().__init__(message)
         self.status = status
+        # waiting a little helps with per-minute limits and overload, never with a used-up daily quota
+        self.retryable = status in (429, 503) if retryable is None else retryable
+
+
+def _retry_after_seconds(text: str) -> float | None:
+    """Parse Gemini's 'Please retry in 19h3m13.7s' / 'retry in 41.2s' hint."""
+    import re
+
+    m = re.search(r"retry in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text)
+    if not m or not m.group(1):
+        return None
+    parts = dict((u, float(v)) for v, u in re.findall(r"([\d.]+)([hms])", m.group(1)))
+    return parts.get("h", 0) * 3600 + parts.get("m", 0) * 60 + parts.get("s", 0)
+
+
+def _rate_limit_error(text: str) -> LLMError:
+    wait = _retry_after_seconds(text)
+    daily = "PerDay" in text or "per day" in text.lower() or (wait is not None and wait > 600)
+    if not daily:
+        return LLMError("Gemini rate limit reached. Wait a moment and try again.", 429)
+    when = f" It resets in about {max(1, round(wait / 3600))} hour(s)." if wait else ""
+    return LLMError("Gemini's daily quota for this model is used up." + when +
+                    " Wait, switch GEMINI_MODEL in .env to another model, or enable billing for the key.",
+                    429, retryable=False)
 
 
 @dataclass
@@ -43,7 +67,7 @@ def map_gemini_error(e: Exception) -> LLMError:
     if isinstance(e, errors.APIError):
         code = getattr(e, "code", None)
         if code == 429:
-            return LLMError("Gemini rate limit reached. Wait a moment and try again.", 429)
+            return _rate_limit_error(str(e))
         if code in (400, 401, 403):
             return LLMError("Gemini rejected the request. Check GEMINI_API_KEY and GEMINI_MODEL in .env.", 502)
         return LLMError(f"Gemini service error ({code}). Try again shortly.", 502)

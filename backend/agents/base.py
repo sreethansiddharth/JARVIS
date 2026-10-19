@@ -135,7 +135,7 @@ class AgentBase:
             try:
                 return self.llm.generate(messages, self.tool_schemas(), self.system_prompt())
             except LLMError as e:
-                if e.status in (429, 503) and attempt < len(RATE_LIMIT_WAITS):
+                if e.retryable and attempt < len(RATE_LIMIT_WAITS):
                     wait = RATE_LIMIT_WAITS[attempt]
                     self.log(f"Model error ({e}); waiting {wait}s and retrying.", "warning")
                     self.rt.sleep(wait)
