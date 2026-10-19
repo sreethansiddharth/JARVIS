@@ -28,7 +28,7 @@ from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, memories, projects, settings as settings_routes, voice
+from .routes import activity, approvals, chat, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
@@ -36,7 +36,7 @@ WS_AUTH_TIMEOUT_SECONDS = 5
 
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
                guard: LoginGuard | None = None, transcriber=None, wake_factory=None,
-               project_llms: dict | None = None, check_runner=None, screenshot_fn=None) -> FastAPI:
+               project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None) -> FastAPI:
     settings = settings or load_settings_or_exit()
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,11 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
                                                  threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
-    registry = build_default_registry(search_fn, settings.jarvis_phone_country_code)
+    if whatsapp is None and settings.jarvis_whatsapp_send:
+        from ..tools.whatsapp_web import WhatsAppService
+        whatsapp = WhatsAppService(settings.jarvis_db_path.parent / "whatsapp", settings.jarvis_whatsapp_daily_cap,
+                                   logger=logger)
+    registry = build_default_registry(search_fn, settings.jarvis_phone_country_code, whatsapp)
     project_store = ProjectStore(settings.jarvis_db_path)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,
@@ -120,6 +124,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.hub = hub
     app.state.transcriber = transcriber
     app.state.wake = wake
+    app.state.whatsapp = whatsapp
     app.state.voice_limiter = RateLimiter(20, 60)
     app.state.memory = memory
     app.state.guard = guard or LoginGuard()
@@ -159,7 +164,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         }
 
     # Everything else under /api requires auth.
-    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router):
+    for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
+              wa_routes.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

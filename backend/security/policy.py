@@ -17,6 +17,7 @@ from typing import Iterable
 
 MAX_BATCH_ACTIONS = 50
 MEMORY_OPS = ('remember', 'forget')
+MESSAGE_OPS = ('send_message',)  # sending to another person: always Tier 3 / Safe mode, never auto-approved
 # Project-scoped operations that need no per-file depth rule. git_init/create_project are Tier 1 (new things in
 # a project); git add/commit are Tier 2 (changes inside a project repo).
 PROJECT_OPS = {'create_project': 1, 'git_init': 1, 'git_add': 2, 'git_commit': 2, 'install': 2}
@@ -119,7 +120,9 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
 
     op = prepared.op
     if op in MEMORY_OPS:
-        bump(3, "changes long-term memory")  # memory writes are always Safe mode: one approval each
+        bump(3, "changes long-term memory")
+    elif op in MESSAGE_OPS:
+        bump(3, "sends a message to another person")  # memory writes are always Safe mode: one approval each
     elif op in ("delete", "move", "rename", "merge"):
         bump(3, f"{op} of existing data")
     elif op not in ("create_folder", "create_file", "modify_file", *PROJECT_OPS):
@@ -127,7 +130,7 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
     if op in PROJECT_OPS:
         tier = max(tier, PROJECT_OPS[op])
 
-    if not prepared.paths and op not in MEMORY_OPS:
+    if not prepared.paths and op not in MEMORY_OPS and op not in MESSAGE_OPS:
         bump(3, "no target path")
 
     for raw in prepared.paths:

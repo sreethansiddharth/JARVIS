@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import WhatsAppSettings from "../components/WhatsAppSettings";
 import { api, type VoiceStatus } from "../lib/api";
 import {
   chooseVoiceInput,
@@ -188,6 +189,8 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
           />
         </label>
       </section>
+
+      <WhatsAppSettings />
 
       <button type="button" onClick={onLogout} className="min-h-12 w-full rounded-xl border border-danger/50 text-danger">
         Log out

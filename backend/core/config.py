@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     jarvis_port: int = 5000
     jarvis_wake_word: bool = False  # optional local "Hey Jarvis" detection (needs extra packages); OFF by default
     jarvis_wake_threshold: float = 0.6
+    # Send WhatsApp messages from your own account via WhatsApp Web after you approve each one (link it in Settings)
+    jarvis_whatsapp_send: bool = False
+    jarvis_whatsapp_daily_cap: int = 30
     jarvis_phone_country_code: str = ""  # used for WhatsApp drafts when a number has no country code, e.g. 91
     # --- v1.4 Project Builder ---
     jarvis_project_call_budget: int = 300  # max model calls per project (planner + agents); pauses when used up

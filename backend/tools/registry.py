@@ -144,12 +144,12 @@ class ToolRegistry:
 
 
 def build_default_registry(search_fn: Callable[[str, int], list[dict]] | None = None,
-                           phone_country_code: str = "") -> ToolRegistry:
+                           phone_country_code: str = "", whatsapp=None) -> ToolRegistry:
     from . import (file_writes, files, git_tools, installs, memory_tools, messaging, project_git, projects, reports,
                    system, web)
 
     reg = ToolRegistry()
     for t in (*files.TOOLS, *file_writes.WRITE_TOOLS, *memory_tools.TOOLS, *git_tools.TOOLS, *projects.TOOLS, *reports.TOOLS, *installs.TOOLS, *project_git.TOOLS, *system.TOOLS, *web.make_tools(search_fn),
-              *messaging.make_tools(phone_country_code)):
+              *messaging.make_tools(phone_country_code, whatsapp)):
         reg.register(t)
     return reg

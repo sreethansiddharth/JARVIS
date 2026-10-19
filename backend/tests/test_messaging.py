@@ -106,7 +106,7 @@ def test_drafting_tools_are_offered_to_the_model(settings):
     _, tools, system = llm.seen[0]
     names = {t["name"] for t in tools}
     assert {"draft_whatsapp", "draft_email"} <= names
-    assert "draft" in system.lower() and "can not send" in system.lower()
+    assert "draft_whatsapp" in system and "never say it was sent before that notice" in system.lower()
 
 
 def test_removed_links_leave_no_debris():

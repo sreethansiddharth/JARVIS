@@ -26,8 +26,18 @@ def _now() -> datetime:
 
 
 def _short(args: dict) -> dict:
-    """Arguments for display/logging: long strings (file contents) become a length marker."""
-    return {k: (f"[{len(v)} chars]" if isinstance(v, str) and len(v) > MAX_ARG_DISPLAY else v) for k, v in args.items()}
+    """Arguments for display/logging: long strings (file contents) and message text become a length marker; phone
+    numbers are masked."""
+    from ..tools.messaging import mask_phone
+
+    out = {}
+    for k, v in args.items():
+        if k == "phone" and isinstance(v, str):
+            v = mask_phone(v)
+        elif isinstance(v, str) and (k in ("message", "body", "subject") or len(v) > MAX_ARG_DISPLAY):
+            v = f"[{len(v)} chars]"
+        out[k] = v
+    return out
 
 
 class ApprovalService:

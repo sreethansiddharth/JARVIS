@@ -209,6 +209,17 @@ export async function verifyToken(token: string): Promise<boolean> {
   }
 }
 
+export interface WhatsAppStatus {
+  enabled: boolean;
+  linked?: boolean;
+  linked_at?: string | null;
+  linking?: boolean;
+  qr?: string | null;
+  error?: string | null;
+  sent_today?: number;
+  daily_cap?: number;
+}
+
 export const api = {
   status: () => request<StatusInfo>("/api/status"),
   history: () => request<{ messages: ChatMessage[] }>("/api/chat/history?limit=100"),
@@ -243,6 +254,10 @@ export const api = {
   memories: (q?: string) =>
     request<{ memories: Memory[] }>(`/api/memories${q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
   forgetMemory: (id: number) => request<{ memory: Memory }>(`/api/memories/${id}`, { method: "DELETE" }),
+  whatsapp: () => request<WhatsAppStatus>("/api/whatsapp"),
+  whatsappLink: () => request<WhatsAppStatus>("/api/whatsapp/link", { method: "POST" }),
+  whatsappCancelLink: () => request<{ ok: boolean }>("/api/whatsapp/link/cancel", { method: "POST" }),
+  whatsappUnlink: () => request<WhatsAppStatus>("/api/whatsapp/unlink", { method: "POST" }),
   sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
   addSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "POST", body: JSON.stringify({ path }) }),

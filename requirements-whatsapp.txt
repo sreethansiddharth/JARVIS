@@ -1,0 +1,7 @@
+# OPTIONAL: only needed to SEND WhatsApp messages from your own account (JARVIS_WHATSAPP_SEND=true).
+# Install into the same virtual environment:  .venv\Scripts\python -m pip install -r requirements-whatsapp.txt
+# Uses the Microsoft Edge already installed on Windows (no browser download).
+greenlet==3.5.6
+playwright==1.64.0
+pyee==14.0.0
+typing_extensions==4.16.0
