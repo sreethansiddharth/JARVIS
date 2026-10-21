@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     jarvis_model_builder: str = ""
     jarvis_model_integration: str = ""
     jarvis_external_coding_tool: str = ""
+    # Folders outside the workspace the file tools may also use (full paths, comma-separated), e.g. Downloads.
+    # Every change there is Tier 3 (its own approval). JARVIS's own folder is always refused.
+    jarvis_extra_folders: str = ""
     jarvis_allowed_origins: str = ""  # comma-separated extra dashboard origins, e.g. https://pc.tail1234.ts.net
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
@@ -124,6 +127,16 @@ class Settings(BaseSettings):
     def llm_env_hint(self) -> str:
         p = self.jarvis_llm_provider.upper()
         return f"{p}_API_KEY and {p}_MODEL in .env (JARVIS_LLM_PROVIDER={self.jarvis_llm_provider})"
+
+    @property
+    def extra_folders(self) -> list[Path]:
+        """JARVIS_EXTRA_FOLDERS that exist (missing ones are skipped), resolved, without the drive root."""
+        out = []
+        for raw in self.jarvis_extra_folders.split(","):
+            p = Path(raw.strip()).expanduser()
+            if raw.strip() and p.is_absolute() and p.is_dir() and p.resolve().parent != p.resolve():
+                out.append(p.resolve())
+        return out
 
     @property
     def allowed_origins(self) -> list[str]:

@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
-from ..security.sandbox import SandboxError
+from ..security.sandbox import SandboxError, resolve_user_path
 
 RISKS = ("read", "write", "dangerous")
 # Arguments a model might try to smuggle in to lower its own tier. Dropped before validation.
@@ -23,6 +23,15 @@ class ToolContext:
     workspace: Path
     logger: Any  # ActivityLogger
     memory: Any = None  # MemoryStore (v0.6)
+    extra_roots: tuple = ()  # folders outside the workspace the owner allowed for file tools (JARVIS_EXTRA_FOLDERS)
+    blocked_roots: tuple = ()  # never touched by file tools, even inside an allowed folder (JARVIS's own code/data)
+
+    def path(self, raw: str) -> Path:
+        """Sandboxed path for the file tools: the workspace, or a full path inside an allowed extra folder."""
+        return resolve_user_path(raw, self.workspace, self.extra_roots, self.blocked_roots)
+
+    def is_root(self, p: Path) -> bool:
+        return any(p == Path(r).resolve() for r in (self.workspace, *self.extra_roots))
 
 
 @dataclass

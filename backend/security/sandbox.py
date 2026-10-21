@@ -48,3 +48,31 @@ def resolve_safe_path(path: str | os.PathLike, root: Path | str | None = None) -
     if not resolved.is_relative_to(ws):
         raise SandboxError("Path is outside the workspace.")
     return resolved
+
+
+def resolve_user_path(path: str | os.PathLike, workspace: Path | str, extra_roots=(), blocked=()) -> Path:
+    """Like resolve_safe_path, but a full path (or ~/...) may also point inside one of `extra_roots` (folders the
+    owner allowed, e.g. Downloads). Relative paths still mean the workspace. Anything inside `blocked` (JARVIS's
+    own code and data) is refused even when an allowed folder contains it."""
+    raw = os.fspath(path)
+    if raw.startswith(("~/", "~\\")):
+        raw = str(Path.home() / raw[2:])
+    candidate = Path(raw)
+    resolved = None
+    if candidate.is_absolute():
+        for root in (workspace, *extra_roots):
+            try:
+                resolved = resolve_safe_path(raw, root)
+                break
+            except SandboxError:
+                continue
+        if resolved is None:
+            allowed = ", ".join(str(Path(r).resolve()) for r in (workspace, *extra_roots))
+            raise SandboxError(f"Path is outside the folders JARVIS may use ({allowed}).")
+    else:
+        resolved = resolve_safe_path(raw, workspace)
+    for b in blocked:
+        b = Path(b).resolve()
+        if resolved == b or b in resolved.parents:
+            raise SandboxError("That is JARVIS's own code or data folder, which JARVIS never changes or reads.")
+    return resolved

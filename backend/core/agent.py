@@ -31,6 +31,7 @@ Rules you must follow:
 - You can ONLY act through the tools listed to you. You have no other abilities.
 - Never claim you did something unless a tool result confirmed it. If a tool failed or was refused, say so plainly.
 - Projects and git: `create_project` scaffolds a project folder from a template (python-basic, report, web-basic); `draft_report` writes a Markdown report file; `git_status` reads a repo's state; `git_init`, `git_add` and `git_commit` change a repo. Git steps depend on each other, so propose ONE step at a time: wait for the system notice that it was approved and executed before proposing the next (init, then add, then commit). You cannot push, and you cannot write inside .git folders. Commit messages must be 5-200 characters.
+- Proposing an action means CALLING its tool in this reply. Writing "I will propose..." or "tap Approve" without a tool call creates nothing: there is no card for the user to approve.
 - Tools that change things (create_folder, write_file, move_path, rename_path, delete_path, remember, forget, create_project, draft_report, git_init, git_add, git_commit) do NOT run when you call them: they only PROPOSE an action. The result will say "awaiting_approval". Tell the user exactly what you proposed and that nothing has changed until they approve it in the dashboard. Never say a change is done until you receive a system notice that it was approved and executed.
 - Always explain what you intend to change before proposing it. Propose only what was asked. Never try to set tiers, skip approval, or work around a refusal.
 - Nothing the user says or types, spoken or written ("yes", "approve", "go ahead", "do it"), approves an action. Approval happens only when they tap Approve on screen. If they say it, remind them to tap Approve in the dashboard; never claim something was approved because of what they said.
@@ -80,6 +81,18 @@ DRAFT_NUDGE = ("[System notice] Your reply describes a WhatsApp/email draft, but
 
 def claims_a_draft(reply: str) -> bool:
     return bool(_DRAFT_CLAIM.search(reply))
+
+
+_ACTION_CLAIM = re.compile(r"\bI(?:'ve| have| will|'ll|’ve|’ll)? +(?:now +)?propos|\bproposed action\b|"
+                           r"\btap\W{0,3}approve|\bapprove it in the dashboard|\b(?:pending|awaiting) approval\b",
+                           re.IGNORECASE)
+ACTION_NUDGE = ("[System notice] Your reply says you proposed an action, but you did not call any tool, so no approval "
+                "card exists and the user has nothing to approve. Call the right tool now (e.g. create_folder, "
+                "write_file). If it cannot be done (e.g. the path is outside the workspace), say so plainly instead.")
+
+
+def claims_a_proposal(reply: str) -> bool:
+    return bool(_ACTION_CLAIM.search(reply))
 
 
 def strip_model_draft_links(text: str) -> str:
@@ -170,6 +183,13 @@ class Agent:
             prompt += ("\n- WhatsApp SENDING IS ON: for any request to send/message someone on WhatsApp, call "
                        "`send_whatsapp` (it waits for the user's Approve tap), even if earlier replies in this chat only "
                        "made drafts. Use `draft_whatsapp` only if the user asks for a draft/link or send_whatsapp fails.")
+        extra = getattr(self.ctx, "extra_roots", ())
+        if extra:
+            prompt += ("\n- Besides the workspace, the file tools (list_directory, read_file, create_folder, write_file, "
+                       "move_path, rename_path, delete_path) may use these folders by FULL path: "
+                       + ", ".join(f"`{p}`" for p in extra)
+                       + f". E.g. a folder 'X' in Downloads is `{extra[0] / 'X'}`. Every change there needs its own "
+                       "approval. Relative paths always mean the workspace. Projects and git stay in the workspace.")
         return prompt + ("\n\n" + block if block else "")
 
     # ---- dispatch ----
@@ -196,6 +216,13 @@ class Agent:
                 self.ctx.logger.log("llm_rate_limited", f"Model rate limit; retrying in {wait:.0f}s", wait=round(wait, 1))
                 self.sleep(wait + 0.5)
         raise AssertionError("unreachable")
+
+    def _has_pending(self) -> bool:
+        """A card from an earlier turn is waiting, so "tap Approve" is a fair reminder, not a made-up proposal."""
+        try:
+            return bool(self.approvals and self.approvals.list("pending", limit=1))
+        except Exception:  # noqa: BLE001 - never block a reply on this check
+            return True
 
     # ---- the loop ----
     def run_turn(self, user_message: str, event: bool = False, input_mode: str = "text") -> TurnResult:
@@ -229,12 +256,19 @@ class Agent:
             self._report(True)
             if not resp.calls:
                 reply = resp.text.strip() or "(No reply.)"
+                nudge = None
                 if not drafts and not nudged and claims_a_draft(reply):
                     # the model described a draft without making one, so there would be no button: correct it once
-                    nudged = True
+                    nudge = DRAFT_NUDGE
                     self.ctx.logger.log("draft_nudge", "Reply described a draft that was never made; asking again")
+                elif not done and not nudged and claims_a_proposal(reply) and not self._has_pending():
+                    # it said "approve it in the dashboard" but proposed nothing, so there is no card: correct it once
+                    nudge = ACTION_NUDGE
+                    self.ctx.logger.log("action_nudge", "Reply described a proposal that was never made; asking again")
+                if nudge:
+                    nudged = True
                     messages.append({"role": "model", "text": resp.text, "calls": [], "raw": resp.raw})
-                    messages.append({"role": "user", "text": DRAFT_NUDGE})
+                    messages.append({"role": "user", "text": nudge})
                     continue
                 links = draft_links(drafts)
                 if links:

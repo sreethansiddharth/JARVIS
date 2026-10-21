@@ -143,3 +143,26 @@ def test_ordinary_replies_are_not_second_guessed(settings):
 
     assert not claims_a_draft("It's 12:49 PM.") and not claims_a_draft("I proposed a folder; approve it.")
     assert claims_a_draft("Here's the email draft. Tap the button below.")
+
+
+def test_a_described_but_missing_proposal_is_corrected_once(settings):
+    # live gpt-oss said "I will propose creating a folder... tap Approve" without calling create_folder
+    llm = FakeLLM([LLMResponse(text="I will propose creating the folder **Sreethan**. Please tap **Approve**."),
+                   LLMResponse(calls=[ToolCall("create_folder", {"path": "Sreethan"})]),
+                   LLMResponse(text="I proposed creating `Sreethan`; tap Approve to create it.")])
+    with TestClient(create_app(settings, llm=llm)) as c:
+        r = c.post("/api/chat", json={"message": "create a folder Sreethan"}, headers=H)
+        pending = c.app.state.approvals.list("pending")
+    assert r.status_code == 200 and len(pending) == 1 and pending[0]["tool"] == "create_folder"
+    nudge = [m for m in llm.seen[1][0] if m["role"] == "user"][-1]["text"]
+    assert nudge.startswith("[System notice]") and "no approval card exists" in nudge
+
+
+def test_a_reminder_about_an_existing_card_is_not_second_guessed(settings):
+    llm = FakeLLM([LLMResponse(calls=[ToolCall("create_folder", {"path": "a"})]),
+                   LLMResponse(text="I proposed creating `a`."),
+                   LLMResponse(text="It is waiting: please tap Approve in the dashboard.")])
+    with TestClient(create_app(settings, llm=llm)) as c:
+        c.post("/api/chat", json={"message": "make folder a"}, headers=H)
+        c.post("/api/chat", json={"message": "yes do it"}, headers=H)
+    assert len(llm.seen) == 3  # the reminder was accepted as is

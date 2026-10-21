@@ -61,7 +61,11 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     if settings.jarvis_wake_word:  # optional and OFF by default; a detection only tells the dashboard to start listening
         wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
                                                  threshold=settings.jarvis_wake_threshold)
-    ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory)
+    ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory,
+                      extra_roots=tuple(settings.extra_folders),
+                      blocked_roots=(PROJECT_ROOT, settings.jarvis_db_path, settings.jarvis_log_dir,
+                                     settings.jarvis_db_path.parent / "whatsapp",
+                                     settings.jarvis_db_path.parent / "projects"))
     if whatsapp is None and settings.jarvis_whatsapp_send:
         from ..tools.whatsapp_web import WhatsAppService
         whatsapp = WhatsAppService(settings.jarvis_db_path.parent / "whatsapp", settings.jarvis_whatsapp_daily_cap,

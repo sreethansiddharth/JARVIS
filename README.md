@@ -26,6 +26,8 @@ curl -H "Authorization: Bearer <your token>" http://127.0.0.1:5000/api/activity 
 
 Run the tests: `.venv\Scripts\python -m pytest`
 
+**Folders outside the workspace.** By default JARVIS only touches `JARVIS_WORKSPACE`. `JARVIS_EXTRA_FOLDERS` (full paths, comma-separated, e.g. Downloads, Documents, Desktop) lets the file tools (list, read, create, write, move, rename, delete) also use those folders by full path, e.g. "create a folder Sreethan in my Downloads". Every change there is Tier 3 (one approval each, never batched or auto-approved). JARVIS's own folder, database, logs and WhatsApp session are always refused, even inside an allowed folder. Projects and git stay in the workspace.
+
 ## Dashboard (v0.4)
 
 ```powershell

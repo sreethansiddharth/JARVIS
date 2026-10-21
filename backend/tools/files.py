@@ -1,7 +1,6 @@
 """Read-only file tools (v0.2). Every path goes through the sandbox."""
 from __future__ import annotations
 
-from ..security.sandbox import resolve_safe_path
 from .registry import Tool, ToolContext, ToolError
 
 HARD_MAX_BYTES = 200_000
@@ -13,7 +12,7 @@ BINARY_EXTENSIONS = {
 
 
 def list_directory(ctx: ToolContext, path: str = ".") -> dict:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     if not p.exists():
         raise ToolError(f"'{path}' does not exist.")
     if not p.is_dir():
@@ -30,7 +29,7 @@ def list_directory(ctx: ToolContext, path: str = ".") -> dict:
 
 
 def read_file(ctx: ToolContext, path: str, max_bytes: int = 20000) -> dict:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     if not p.exists():
         raise ToolError(f"'{path}' does not exist.")
     if not p.is_file():
@@ -57,7 +56,7 @@ def read_file(ctx: ToolContext, path: str, max_bytes: int = 20000) -> dict:
 TOOLS = [
     Tool(
         name="list_directory",
-        description="List files and folders inside the workspace. Path is relative to the workspace root.",
+        description="List files and folders inside the workspace (relative path) or an allowed folder (full path).",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string", "description": "Directory path; '.' for the workspace root."}},
@@ -68,7 +67,7 @@ TOOLS = [
     ),
     Tool(
         name="read_file",
-        description="Read a text file inside the workspace. Binary files are rejected.",
+        description="Read a text file inside the workspace or an allowed folder. Binary files are rejected.",
         parameters={
             "type": "object",
             "properties": {

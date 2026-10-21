@@ -9,7 +9,6 @@ import os
 import shutil
 from pathlib import Path
 
-from ..security.sandbox import resolve_safe_path
 from .files import BINARY_EXTENSIONS
 from .registry import Prepared, Tool, ToolContext, ToolError
 
@@ -29,42 +28,34 @@ def _preview(text: str, n: int = PREVIEW_LINES) -> str:
     return out + (f"\n... ({len(lines) - n} more lines)" if len(lines) > n else "")
 
 
-def _root(ctx: ToolContext) -> Path:
-    return ctx.workspace.resolve()
-
-
 def _not_git_internals(ctx: ToolContext, p: Path) -> None:
     """Hooks and config inside .git can make git run programs, so file tools never create or change them."""
-    try:
-        parts = p.relative_to(_root(ctx)).parts
-    except ValueError:
-        return
-    if any(part.lower() == ".git" for part in parts):
+    if any(part.lower() == ".git" for part in p.parts):
         raise ToolError("Files inside .git directories cannot be created, changed or moved by JARVIS.")
 
 
 # ---- create_folder ----
 def prepare_create_folder(ctx: ToolContext, path: str) -> Prepared:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     _not_git_internals(ctx, p)
-    if p == _root(ctx):
-        raise ToolError("The workspace root already exists.")
+    if ctx.is_root(p):
+        raise ToolError("That folder already exists.")
     if p.exists():
         raise ToolError(f"'{path}' already exists.")
     return Prepared("create_folder", f"Create folder `{p}`", [str(p)])
 
 
 def do_create_folder(ctx: ToolContext, path: str) -> dict:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     p.mkdir(parents=True, exist_ok=False)
     return {"path": str(p), "created": True}
 
 
 # ---- write_file ----
 def prepare_write_file(ctx: ToolContext, path: str, content: str, overwrite: bool = False) -> Prepared:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     _not_git_internals(ctx, p)
-    if p == _root(ctx) or p.is_dir():
+    if ctx.is_root(p) or p.is_dir():
         raise ToolError(f"'{path}' is a folder, not a file.")
     if p.suffix.lower() in BINARY_EXTENSIONS:
         raise ToolError(f"Refusing to write '{p.suffix}' files; only text files can be written.")
@@ -90,7 +81,7 @@ def prepare_write_file(ctx: ToolContext, path: str, content: str, overwrite: boo
 
 
 def do_write_file(ctx: ToolContext, path: str, content: str, overwrite: bool = False) -> dict:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     if p.exists() and not overwrite:
         raise ToolError(f"'{path}' already exists and overwrite was not approved.")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -101,12 +92,12 @@ def do_write_file(ctx: ToolContext, path: str, content: str, overwrite: bool = F
 
 # ---- move_path ----
 def prepare_move_path(ctx: ToolContext, source: str, destination: str) -> Prepared:
-    src = resolve_safe_path(source, ctx.workspace)
-    dst = resolve_safe_path(destination, ctx.workspace)
+    src = ctx.path(source)
+    dst = ctx.path(destination)
     _not_git_internals(ctx, src)
     _not_git_internals(ctx, dst)
-    if src == _root(ctx):
-        raise ToolError("Cannot move the workspace root.")
+    if ctx.is_root(src):
+        raise ToolError("Cannot move the workspace or an allowed folder itself.")
     if not src.exists():
         raise ToolError(f"'{source}' does not exist.")
     if dst.exists():
@@ -117,8 +108,8 @@ def prepare_move_path(ctx: ToolContext, source: str, destination: str) -> Prepar
 
 
 def do_move_path(ctx: ToolContext, source: str, destination: str) -> dict:
-    src = resolve_safe_path(source, ctx.workspace)
-    dst = resolve_safe_path(destination, ctx.workspace)
+    src = ctx.path(source)
+    dst = ctx.path(destination)
     if dst.exists():
         raise ToolError(f"Destination '{destination}' already exists.")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -128,19 +119,19 @@ def do_move_path(ctx: ToolContext, source: str, destination: str) -> dict:
 
 # ---- rename_path ----
 def _rename_target(ctx: ToolContext, path: str, new_name: str) -> tuple[Path, Path]:
-    p = resolve_safe_path(path, ctx.workspace)
+    p = ctx.path(path)
     name = new_name.strip()
     if not name or name in (".", "..") or len(name) > 255 or any(c in _BAD_NAME_CHARS for c in name):
         raise ToolError("new_name must be a plain file or folder name (no slashes or special characters).")
-    return p, resolve_safe_path(str(p.parent / name), ctx.workspace)
+    return p, ctx.path(str(p.parent / name))
 
 
 def prepare_rename_path(ctx: ToolContext, path: str, new_name: str) -> Prepared:
     p, dst = _rename_target(ctx, path, new_name)
     _not_git_internals(ctx, p)
     _not_git_internals(ctx, dst)
-    if p == _root(ctx):
-        raise ToolError("Cannot rename the workspace root.")
+    if ctx.is_root(p):
+        raise ToolError("Cannot rename the workspace or an allowed folder itself.")
     if not p.exists():
         raise ToolError(f"'{path}' does not exist.")
     if dst.exists():
@@ -167,9 +158,9 @@ def _count_files(p: Path, cap: int = 10_000) -> int:
 
 
 def prepare_delete_path(ctx: ToolContext, path: str) -> Prepared:
-    p = resolve_safe_path(path, ctx.workspace)
-    if p == _root(ctx):
-        raise ToolError("Cannot delete the workspace root.")
+    p = ctx.path(path)
+    if ctx.is_root(p):
+        raise ToolError("Cannot delete the workspace or an allowed folder itself.")
     if not p.exists():
         raise ToolError(f"'{path}' does not exist.")
     if p.is_dir():
@@ -181,9 +172,9 @@ def prepare_delete_path(ctx: ToolContext, path: str) -> Prepared:
 
 
 def do_delete_path(ctx: ToolContext, path: str) -> dict:
-    p = resolve_safe_path(path, ctx.workspace)
-    if p == _root(ctx):
-        raise ToolError("Cannot delete the workspace root.")
+    p = ctx.path(path)
+    if ctx.is_root(p):
+        raise ToolError("Cannot delete the workspace or an allowed folder itself.")
     if p.is_dir():
         shutil.rmtree(p)
     else:
@@ -198,14 +189,14 @@ def _schema(props: dict, required: list[str]) -> dict:
 _PATH = {"type": "string", "minLength": 1}
 
 WRITE_TOOLS = [
-    Tool("create_folder", "Propose creating a folder inside the workspace. Nothing happens until the user approves.",
+    Tool("create_folder", "Propose creating a folder (in the workspace or an allowed folder). Nothing happens until the user approves.",
          _schema({"path": _PATH}, ["path"]), "write", do_create_folder, prepare_create_folder),
     Tool("write_file",
          "Propose creating a text file (or replacing one with overwrite=true). Nothing happens until the user approves.",
          _schema({"path": _PATH, "content": {"type": "string"}, "overwrite": {"type": "boolean", "default": False}},
                  ["path", "content"]),
          "write", do_write_file, prepare_write_file),
-    Tool("move_path", "Propose moving a file or folder inside the workspace. Needs approval.",
+    Tool("move_path", "Propose moving a file or folder (within the workspace and allowed folders). Needs approval.",
          _schema({"source": _PATH, "destination": _PATH}, ["source", "destination"]),
          "write", do_move_path, prepare_move_path),
     Tool("rename_path", "Propose renaming a file or folder (new_name is a name, not a path). Needs approval.",
