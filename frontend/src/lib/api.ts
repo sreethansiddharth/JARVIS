@@ -258,6 +258,8 @@ export const api = {
   whatsappLink: () => request<WhatsAppStatus>("/api/whatsapp/link", { method: "POST" }),
   whatsappCancelLink: () => request<{ ok: boolean }>("/api/whatsapp/link/cancel", { method: "POST" }),
   whatsappUnlink: () => request<WhatsAppStatus>("/api/whatsapp/unlink", { method: "POST" }),
+  changeToken: (current_token: string, new_token: string) =>
+    request<{ ok: boolean }>("/api/settings/token", { method: "POST", body: JSON.stringify({ current_token, new_token }) }),
   sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
   addSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "POST", body: JSON.stringify({ path }) }),

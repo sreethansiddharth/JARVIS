@@ -2,9 +2,10 @@
 
 How it works: the user links WhatsApp once by scanning a QR code shown in Settings (exactly like adding WhatsApp
 Web on a computer). The session lives in a private Edge profile under data/. Every message is a Tier 3 / Safe-mode
-action: nothing is sent until the user taps Approve on a card showing the exact number and text. Then a hidden Edge
-window opens web.whatsapp.com/send?phone=...&text=..., presses Send, and waits until WhatsApp shows the message as
-sent before reporting success.
+action: nothing is sent until the user taps Approve on a card showing the exact number and text. WhatsApp Web starts
+loading in a hidden Edge window as soon as the card appears; on Approve it opens the chat with the text filled in,
+presses Send, and waits until WhatsApp shows the message as sent before reporting success. The window closes after a
+few idle minutes.
 
 WhatsApp does not officially support automating WhatsApp Web; this is meant for a few personal messages, never bulk
 sending (there is a daily cap). One browser job runs at a time.
@@ -13,9 +14,11 @@ from __future__ import annotations
 
 import base64
 import json
+import queue
 import shutil
 import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol
@@ -28,6 +31,8 @@ USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 LINK_TIMEOUT = 180  # seconds the QR stays up for scanning
 LOAD_TIMEOUT = 75  # seconds to wait for a chat to open
 SENT_TIMEOUT = 45  # seconds to wait for the "sent" tick
+FAST_OPEN_TIMEOUT = 8  # seconds to wait for a chat opened inside the already-loaded app before reloading instead
+WARM_IDLE = 300  # seconds the hidden WhatsApp Web window stays open after its last use
 
 # WhatsApp Web changes its markup now and then, so each thing has several fallbacks.
 SEL_LOGGED_IN = "#pane-side, [aria-label='Chat list'], [data-icon='new-chat-outline'], [data-icon='chat']"
@@ -35,9 +40,26 @@ SEL_QR = "canvas"
 SEL_COMPOSE = ("footer div[contenteditable='true'], div[contenteditable='true'][aria-placeholder='Type a message'], "
                "div[contenteditable='true'][aria-label='Type a message']")
 SEL_SEND_BTN = "button[aria-label='Send'], [data-icon='send'], [data-icon='wds-ic-send-filled']"
-SEL_OUT = "div.message-out"
-SEL_PENDING = "[data-icon='msg-time']"
-SEL_TICK = "[data-icon='msg-check'], [data-icon='msg-dblcheck'], [data-icon='msg-dblcheck-ack']"
+# Message rows have scrambled class names; each of the user's own messages carries a hidden "You:" label and a
+# status label (Pending / Sent / Delivered / Read). Older markup used tick icons, kept as a fallback.
+LAST_OUT_JS = """() => {
+  const rows = [...document.querySelectorAll('#main [role="row"]')].reverse();
+  for (const r of rows) {
+    const labels = [...r.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label').trim().toLowerCase());
+    const icons = [...r.querySelectorAll('[data-icon]')].map(e => e.getAttribute('data-icon'));
+    const out = labels.includes('you:') || icons.includes('tail-out') || !!r.querySelector('.message-out');
+    if (!out) continue;
+    let status = labels.find(l => ['pending', 'sent', 'delivered', 'read'].includes(l)) || null;
+    if (!status && icons.includes('msg-time')) status = 'pending';
+    if (!status && icons.some(i => /^msg-(dbl)?check/.test(i))) status = 'sent';
+    const idEl = r.querySelector('[data-id]');
+    return {id: idEl ? idEl.getAttribute('data-id') : null, status};
+  }
+  return null;
+}"""
+SENT_STATES = ("sent", "delivered", "read")
+CLICK_LINK_JS = """(u) => { const a = document.createElement('a'); a.href = u; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove(); }"""
 INVALID_TEXT = "Phone number shared via url is invalid"
 
 
@@ -52,21 +74,94 @@ class Runner(Protocol):
 
     def send(self, profile: Path, number: str, text: str) -> dict: ...
 
+    # optional: warm(profile) starts loading WhatsApp Web early; close() frees the profile for another browser
+
 
 class PlaywrightRunner:
-    def _open(self, pw, profile: Path):
-        profile.mkdir(parents=True, exist_ok=True)
-        ctx = pw.chromium.launch_persistent_context(
-            str(profile), channel="msedge", headless=True, user_agent=USER_AGENT,
-            viewport={"width": 1280, "height": 900}, locale="en-US")
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        return ctx, page
+    """Keeps one hidden Edge window with WhatsApp Web loaded between sends, so a send after Approve only has to open
+    the chat (~2 s) instead of starting WhatsApp Web (10-20 s). The window closes after `idle` quiet seconds.
+    Playwright's sync API must stay on the thread that started it, so all browser work runs on one worker thread."""
+
+    def __init__(self, idle: float = WARM_IDLE) -> None:
+        self.idle = idle
+        self._lock = threading.Lock()
+        self._queue: queue.Queue | None = None
+        self._pw = self._ctx = self._page = None
+
+    # ---------------- worker thread ----------------
+    def _submit(self, fn) -> Future:
+        fut: Future = Future()
+        with self._lock:
+            if self._queue is None:
+                self._queue = queue.Queue()
+                threading.Thread(target=self._worker, args=(self._queue,), daemon=True).start()
+            self._queue.put((fn, fut))
+        return fut
+
+    def _worker(self, q: queue.Queue) -> None:
+        while True:
+            try:
+                fn, fut = q.get(timeout=self.idle)
+            except queue.Empty:
+                with self._lock:  # nothing new can be queued while the window closes
+                    if q.empty():
+                        self._shutdown()
+                        self._queue = None
+                        return
+                continue
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                fut.set_result(fn())
+            except BaseException as e:  # noqa: BLE001 - handed to the caller
+                if not isinstance(e, WhatsAppError):
+                    self._shutdown()  # a broken browser: start fresh next time
+                fut.set_exception(e)
+
+    def _shutdown(self) -> None:
+        for close in (lambda: self._ctx and self._ctx.close(), lambda: self._pw and self._pw.stop()):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._pw = self._ctx = self._page = None
+
+    def _ready_page(self, profile: Path):
+        """The warm WhatsApp Web page, opening it if needed. Raises NOT_LINKED if WhatsApp asks for a QR scan."""
+        if self._page is not None and not self._page.is_closed():
+            return self._page
+        self._shutdown()
+        from playwright.sync_api import sync_playwright
+
+        self._pw = sync_playwright().start()
+        self._ctx, self._page = _open(self._pw, profile)
+        self._page.goto(WA_URL, wait_until="domcontentloaded", timeout=60000)
+        end = time.time() + LOAD_TIMEOUT
+        while time.time() < end:
+            if self._page.locator(SEL_LOGGED_IN).count():
+                return self._page
+            if self._page.locator(SEL_QR).count():
+                self._shutdown()
+                raise WhatsAppError("NOT_LINKED")
+            time.sleep(0.3)
+        self._shutdown()
+        raise WhatsAppError("WhatsApp Web did not load in time. Nothing was sent.")
+
+    # ---------------- Runner API ----------------
+    def warm(self, profile: Path) -> None:
+        """Start loading WhatsApp Web now (e.g. while an approval card waits). Never raises."""
+        self._submit(lambda: self._ready_page(profile)).add_done_callback(lambda f: f.exception())
+
+    def close(self) -> None:
+        """Close the warm window and wait, so another browser can use the profile."""
+        self._submit(self._shutdown).result(timeout=30)
 
     def link(self, profile: Path, on_qr: Callable[[bytes], None], should_stop: Callable[[], bool]) -> bool:
+        self.close()
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as pw:
-            ctx, page = self._open(pw, profile)
+            ctx, page = _open(pw, profile)
             try:
                 page.goto(WA_URL, wait_until="domcontentloaded", timeout=60000)
                 end = time.time() + LINK_TIMEOUT
@@ -86,52 +181,63 @@ class PlaywrightRunner:
                 ctx.close()
 
     def send(self, profile: Path, number: str, text: str) -> dict:
-        from playwright.sync_api import sync_playwright
+        return self._submit(lambda: self._send(profile, number, text)).result(timeout=LOAD_TIMEOUT * 2 + SENT_TIMEOUT + 90)
 
-        with sync_playwright() as pw:
-            ctx, page = self._open(pw, profile)
-            try:
-                page.goto(f"{WA_URL}send?phone={number}&text={quote(text, safe='')}", wait_until="domcontentloaded",
-                          timeout=60000)
-                end = time.time() + LOAD_TIMEOUT
-                box = None
-                while time.time() < end:
-                    if page.get_by_text(INVALID_TEXT).count():
-                        raise WhatsAppError(f"WhatsApp says +{number} is not on WhatsApp (or the number is wrong).")
-                    if page.locator(SEL_QR).count() and not page.locator(SEL_LOGGED_IN).count():
-                        raise WhatsAppError("NOT_LINKED")
-                    c = page.locator(SEL_COMPOSE)
-                    if c.count() and text.split("\n")[0][:20].strip() in (c.last.inner_text() or ""):
-                        box = c.last
-                        break
-                    time.sleep(1)
-                if box is None:
-                    raise WhatsAppError("WhatsApp Web did not open the chat in time. Nothing was sent.")
-                before = page.locator(SEL_OUT).count()
-                btn = page.locator(SEL_SEND_BTN)
-                if btn.count():
-                    btn.last.click()
-                else:
-                    box.press("Enter")
-                # wait until a new outgoing message shows a tick (sent), not the clock (still sending)
-                end = time.time() + SENT_TIMEOUT
-                while time.time() < end:
-                    outs = page.locator(SEL_OUT)
-                    if outs.count() > before:
-                        last = outs.last
-                        if last.locator(SEL_TICK).count() and not last.locator(SEL_PENDING).count():
-                            time.sleep(1)
-                            return {"sent": True, "confirmed": True}
-                    time.sleep(0.5)
-                # not confirmed: keep the window open a little longer so a queued message can still go out
-                time.sleep(10)
-                outs = page.locator(SEL_OUT)
-                if outs.count() > before and not outs.last.locator(SEL_PENDING).count():
-                    return {"sent": True, "confirmed": False}
-                raise WhatsAppError("The message was handed to WhatsApp but it did not confirm sending. Check your phone "
-                                    "before trying again, so it is not sent twice.")
-            finally:
-                ctx.close()
+    def _send(self, profile: Path, number: str, text: str) -> dict:
+        page = self._ready_page(profile)
+        prefix = text.split("\n")[0][:20].strip()
+        # Fast path: let the loaded app open the chat itself (no reload). Close any open chat first, so the compose
+        # box found below belongs to the new chat.
+        page.keyboard.press("Escape")
+        page.evaluate(CLICK_LINK_JS, f"https://wa.me/{number}?text={quote(text, safe='')}")
+        box = self._wait_for_chat(page, number, prefix, FAST_OPEN_TIMEOUT)
+        if box is None:  # slow path: load the send URL (reloads WhatsApp Web)
+            page.goto(f"{WA_URL}send?phone={number}&text={quote(text, safe='')}", wait_until="domcontentloaded",
+                      timeout=60000)
+            box = self._wait_for_chat(page, number, prefix, LOAD_TIMEOUT)
+        if box is None:
+            raise WhatsAppError("WhatsApp Web did not open the chat in time. Nothing was sent.")
+        before = (page.evaluate(LAST_OUT_JS) or {}).get("id")
+        btn = page.locator(SEL_SEND_BTN)
+        if btn.count():
+            btn.last.click()
+        else:
+            box.press("Enter")
+        # wait until a new outgoing message shows as sent (tick), not pending (clock)
+        end = time.time() + SENT_TIMEOUT
+        last = None
+        while time.time() < end:
+            last = page.evaluate(LAST_OUT_JS)
+            if last and last["id"] != before and last["status"] in SENT_STATES:
+                return {"sent": True, "confirmed": True}
+            time.sleep(0.3)
+        if last and last["id"] != before and last["status"] != "pending":
+            return {"sent": True, "confirmed": False}
+        raise WhatsAppError("The message was handed to WhatsApp but it did not confirm sending. Check your phone "
+                            "before trying again, so it is not sent twice.")
+
+    @staticmethod
+    def _wait_for_chat(page, number: str, prefix: str, timeout: float):
+        end = time.time() + timeout
+        while time.time() < end:
+            if page.get_by_text(INVALID_TEXT).count():
+                raise WhatsAppError(f"WhatsApp says +{number} is not on WhatsApp (or the number is wrong).")
+            if page.locator(SEL_QR).count() and not page.locator(SEL_LOGGED_IN).count():
+                raise WhatsAppError("NOT_LINKED")
+            c = page.locator(SEL_COMPOSE)
+            if c.count() and prefix in (c.last.inner_text() or ""):
+                return c.last
+            time.sleep(0.3)
+        return None
+
+
+def _open(pw, profile: Path):
+    profile.mkdir(parents=True, exist_ok=True)
+    ctx = pw.chromium.launch_persistent_context(
+        str(profile), channel="msedge", headless=True, user_agent=USER_AGENT,
+        viewport={"width": 1280, "height": 900}, locale="en-US")
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    return ctx, page
 
 
 class WhatsAppService:
@@ -228,11 +334,20 @@ class WhatsAppService:
 
     def unlink(self) -> None:
         with self._job:
+            if hasattr(self.runner, "close"):
+                self.runner.close()
             self.marker.unlink(missing_ok=True)
             shutil.rmtree(self.profile, ignore_errors=True)
         self._log("whatsapp_unlinked", "WhatsApp unlinked on this PC (also remove it under Linked devices on the phone)")
 
     # ---------------- sending ----------------
+    def warm(self) -> None:
+        """Start loading WhatsApp Web in the background (called when a send is proposed), so Approve sends fast."""
+        with self._state_lock:
+            if self._linking or not self.linked() or not hasattr(self.runner, "warm"):
+                return
+        self.runner.warm(self.profile)
+
     def check_can_send(self) -> str | None:
         """None if a send could go ahead now, else a user-facing reason."""
         if not self.linked():

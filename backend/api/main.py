@@ -36,8 +36,11 @@ WS_AUTH_TIMEOUT_SECONDS = 5
 
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
                guard: LoginGuard | None = None, transcriber=None, wake_factory=None,
-               project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None) -> FastAPI:
-    settings = settings or load_settings_or_exit()
+               project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None,
+               env_path: Path | None = None) -> FastAPI:
+    if settings is None:  # loaded from .env, so a changed access token is saved back there
+        settings = load_settings_or_exit()
+        env_path = env_path or PROJECT_ROOT / ".env"
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
     init_db(settings.jarvis_db_path)
@@ -116,6 +119,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
+    app.state.env_path = env_path  # None: the access token cannot be changed from the dashboard
     app.state.logger = logger
     app.state.agent = agent
     app.state.approvals = approval_service

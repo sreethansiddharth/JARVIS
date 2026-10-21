@@ -93,6 +93,7 @@ def make_tools(default_country_code: str = "", whatsapp=None) -> list[Tool]:
         reason = whatsapp.check_can_send()
         if reason:
             raise ToolError(reason)
+        whatsapp.warm()  # load WhatsApp Web while the approval card waits
         # summary (logged) masks the number; the preview (shown on the approval card, never logged) is exact
         return Prepared("send_message", f"Send a WhatsApp message to {mask_phone(number)} ({len(text)} chars)", [],
                         preview=f"To: +{number}\n\n{text}", content=text)

@@ -21,7 +21,11 @@ class FakeRunner:
     def __init__(self, link_ok=True, send_error=None):
         self.link_ok, self.send_error = link_ok, send_error
         self.sent = []
+        self.warmed = 0
         self.release = threading.Event()
+
+    def warm(self, profile):
+        self.warmed += 1
 
     def link(self, profile, on_qr, should_stop):
         on_qr(PNG)
@@ -85,6 +89,7 @@ def test_nothing_is_sent_until_approved_then_it_is_sent_exactly(settings, tmp_pa
         assert a["tier"] == 3 and a["mode"] == "safe"
         assert a["preview"] == "To: +918096780999\n\nHi amma"  # the card shows exactly who and what
         assert runner.sent == []  # proposing sends nothing
+        assert runner.warmed == 1  # ...but starts loading WhatsApp Web so Approve is fast
         # Safe mode: batch approval is refused
         b = c.post("/api/approvals/batch/approve", json={"ids": [a["id"]]}, headers=H)
         assert b.status_code >= 400 and runner.sent == []
@@ -166,3 +171,20 @@ def test_linking_shows_a_qr_then_becomes_linked(settings, tmp_path):
         assert s["linked"] and s["linked_at"] and s["qr"] is None
         s = c.post("/api/whatsapp/unlink", headers=H).json()
         assert not s["linked"] and not svc.profile.exists()
+
+
+def test_browser_worker_runs_jobs_in_order_and_closes_when_idle():
+    from backend.tools.whatsapp_web import PlaywrightRunner
+
+    r = PlaywrightRunner(idle=0.2)
+    seen = []
+    assert r._submit(lambda: seen.append(threading.get_ident()) or 1).result(5) == 1
+    assert r._submit(lambda: seen.append(threading.get_ident()) or 2).result(5) == 2
+    assert len(set(seen)) == 1  # one thread does all browser work
+    with __import__("pytest").raises(WhatsAppError):
+        r._submit(lambda: (_ for _ in ()).throw(WhatsAppError("x"))).result(5)
+    deadline = time.time() + 3
+    while r._queue is not None and time.time() < deadline:
+        time.sleep(0.05)
+    assert r._queue is None  # idle: worker (and its browser) gone; the next job starts a fresh one
+    assert r._submit(lambda: 3).result(5) == 3
