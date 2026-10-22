@@ -44,6 +44,7 @@ class Prepared:
     preview: str | None = None
     content: str | None = None  # for policy checks only; never logged
     confirm_name: str | None = None  # dangerous actions: the name the user must type
+    classification: Any = None  # v1.5 cloud: tier/mode already decided on the laptop (policy.Classification)
 
 
 @dataclass
@@ -80,6 +81,13 @@ class ToolRegistry:
 
     def all(self) -> list[Tool]:
         return list(self._tools.values())
+
+    # ---- v1.5 cloud: which tools the laptop runs (none here; see link/remote.py) ----
+    def needs_laptop(self, name: str) -> bool:
+        return False
+
+    def laptop_online(self) -> bool:
+        return True
 
     # ---- shared validation / error handling ----
     def _validate(self, name: str, args: Any) -> tuple[Tool | None, dict | None, dict | None]:

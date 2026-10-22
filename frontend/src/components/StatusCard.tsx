@@ -40,6 +40,33 @@ export default function StatusCard({ status, connected }: { status: StatusInfo |
             {g?.configured && g.last_check && <span className="text-xs text-muted">({ago(g.last_check)})</span>}
           </dd>
         </div>
+        {status?.laptop && (
+          <div>
+            <div className="flex items-center justify-between">
+              <dt>Laptop</dt>
+              <dd className="flex items-center gap-2">
+                <Dot on={status.laptop.connected} />
+                {status.laptop.connected ? "Online" : "Offline"}
+                {!status.laptop.connected && status.laptop.last_seen && (
+                  <span className="text-xs text-muted">(seen {ago(status.laptop.last_seen)})</span>
+                )}
+              </dd>
+            </div>
+            {status.laptop.queued > 0 && (
+              <div className="mt-1 text-xs text-warn">
+                {status.laptop.queued} waiting for the laptop: {status.laptop.queued_jobs.join(", ")}
+              </div>
+            )}
+          </div>
+        )}
+        {status?.cloud_link && (
+          <div className="flex items-center justify-between">
+            <dt>Cloud link</dt>
+            <dd className="flex items-center gap-2" title={status.cloud_link.last_error ?? status.cloud_link.url}>
+              <Dot on={status.cloud_link.connected} /> {status.cloud_link.connected ? "Linked" : "Not linked"}
+            </dd>
+          </div>
+        )}
         <div className="flex items-center justify-between">
           <dt>Pending approvals</dt>
           <dd className={`font-mono font-bold ${status && status.pending_approvals > 0 ? "text-warn" : "text-muted"}`}>

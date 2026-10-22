@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,11 @@ class ApprovalError(Exception):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _basename(path: str) -> str:
+    """Last path component for either separator: in cloud mode the paths are the laptop's Windows paths."""
+    return re.split(r"[\\/]", path.rstrip("\\/"))[-1]
 
 
 def _short(args: dict) -> dict:
@@ -51,6 +57,7 @@ class ApprovalService:
         self.ttl = timedelta(hours=ttl_hours)
         self.projects = projects  # ProjectStore (Project Builder), or None
         self.auto_daily_cap = auto_daily_cap
+        self.laptop_queue = None  # v1.5 cloud: link.cloud.LaptopQueue
 
     # ---- sensitive folders ----
     def sensitive_folders(self) -> list[Path]:
@@ -61,10 +68,19 @@ class ApprovalService:
     def propose(self, name: str, args: Any, project_id: str | None = None, agent_id: str | None = None) -> dict:
         """Called by the agent for write/dangerous tools. Never executes - except Tier 1 file/folder CREATION inside a
         project that has opted in to auto-approval (see _auto_ok). Returns the result the model sees."""
-        tool, clean, prepared, err = self.registry.prepare(name, args, self.ctx)
+        if self.registry.needs_laptop(name):  # v1.5 cloud: the laptop prepares and classifies it
+            if not self.registry.laptop_online():
+                return self._queue_for_laptop(name, args)
+            tool, clean, prepared, err = self.registry.prepare(
+                name, args, self.ctx, sensitive=[str(p) for p in self.sensitive_folders()])
+            if err and err.get("laptop_offline"):
+                return self._queue_for_laptop(name, args)
+        else:
+            tool, clean, prepared, err = self.registry.prepare(name, args, self.ctx)
         if err:
             return err
-        cls = policy.classify(prepared, self.ctx.workspace, self.sensitive_folders(), self.protected_roots)
+        cls = prepared.classification or policy.classify(prepared, self.ctx.workspace, self.sensitive_folders(),
+                                                         self.protected_roots)
         tier, mode = cls.tier, cls.mode
         if tool.risk == "dangerous":  # dangerous actions are always Tier 3 / Safe mode
             tier, mode = 3, "safe"
@@ -94,6 +110,22 @@ class ApprovalService:
         return {"ok": True, "status": "awaiting_approval", "action_id": action_id, "summary": prepared.summary,
                 "tier": tier, "mode": mode,
                 "note": "NOTHING has changed yet. The user must approve this in the dashboard first."}
+
+    def _queue_for_laptop(self, name: str, args: Any) -> dict:
+        """The laptop is offline: remember the request (schema-checked) and propose it when the laptop links again."""
+        if self.laptop_queue is None:
+            return {"ok": False, "error": "The laptop is offline, so this can't be proposed right now."}
+        _tool, clean, err = self.registry.validate(name, args)
+        if err:
+            return err
+        target = clean.get("path") or clean.get("source") or clean.get("name") or clean.get("project") or ""
+        summary = f"{name.replace('_', ' ')} {target}".strip() if not isinstance(target, (dict, list)) else name
+        if name == "send_whatsapp":
+            summary = "send a WhatsApp message"  # the number and text are not repeated in logs
+        qid = self.laptop_queue.add(name, clean, summary)
+        return {"ok": True, "status": "queued_for_laptop", "queue_id": qid, "summary": summary,
+                "note": "NOTHING has changed. The laptop is offline: this was queued, and as soon as the laptop is on "
+                        "it will appear in Approvals for the user to approve. Tell the user exactly that."}
 
     # ---- auto-approval (Tier 1 only, opt-in per project) ----
     def auto_paused_everywhere(self) -> bool:
@@ -147,7 +179,7 @@ class ApprovalService:
             "paths": paths, "preview": row["preview"], "tier": row["tier"], "mode": row["mode"],
             "project": row["project"], "status": row["status"],
             "result": json.loads(row["result"]) if row["result"] else None,
-            "requires_confirmation": dangerous, "confirm_target": Path(paths[0]).name if dangerous and paths else None,
+            "requires_confirmation": dangerous, "confirm_target": _basename(paths[0]) if dangerous and paths else None,
             "project_id": row["project_id"], "agent_id": row["agent_id"], "auto_approved": bool(row["auto"]),
             "agent_label": self._agent_label(row["agent_id"]),
         }
@@ -215,9 +247,11 @@ class ApprovalService:
             raise ApprovalError("This action expired; ask JARVIS to propose it again.", 410)
         if row["status"] != "pending":
             raise ApprovalError(f"Action is already {row['status']}.", 409)
+        if self.registry.needs_laptop(row["tool"]) and not self.registry.laptop_online():
+            raise ApprovalError("The laptop is offline. This stays pending: approve it once the laptop is on.", 503)
         if row["risk"] == "dangerous":
             paths = json.loads(row["paths"] or "[]")
-            expected = Path(paths[0]).name if paths else None
+            expected = _basename(paths[0]) if paths else None
             if not expected or confirm_name != expected:
                 self.logger.log("approval_refused", "Delete confirmation name did not match", id=action_id,
                                 tool=row["tool"], tier=row["tier"], mode=row["mode"])
@@ -266,6 +300,8 @@ class ApprovalService:
                 raise ApprovalError(f"Action {r['id']} is Tier {r['tier']} and must be approved on its own.", 400)
         if len({r["project"] for r in rows}) != 1:
             raise ApprovalError("A batch can only contain actions from one project folder.", 400)
+        if any(self.registry.needs_laptop(r["tool"]) for r in rows) and not self.registry.laptop_online():
+            raise ApprovalError("The laptop is offline. These stay pending: approve them once the laptop is on.", 503)
         self.logger.log("batch_approved", f"Batch of {len(rows)} approved", ids=ids, project=rows[0]["project"])
         # Folders first, then files in proposal order.
         rows.sort(key=lambda r: (r["tool"] != "create_folder", r["created_at"]))

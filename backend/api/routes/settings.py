@@ -18,6 +18,17 @@ class FolderIn(BaseModel):
 
 
 def _resolve(request: Request, path: str):
+    link = getattr(request.app.state, "link", None)
+    if link is not None:  # v1.5 cloud: sensitive folders are folders on the laptop, so the laptop resolves them
+        from ...link.cloud import LaptopOffline
+
+        try:
+            r = link.call("resolve_path", {"path": path}, 30)
+        except (LaptopOffline, TimeoutError):
+            raise HTTPException(503, "The laptop is offline; folders can be marked sensitive once it is on.") from None
+        if not r.get("ok"):
+            raise HTTPException(400, f"Refused: {r.get('error', 'not allowed')}")
+        return r["path"]
     try:
         return resolve_safe_path(path, request.app.state.settings.jarvis_workspace)
     except SandboxError as e:

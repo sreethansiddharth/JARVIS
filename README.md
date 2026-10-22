@@ -1,6 +1,6 @@
     # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v0.9 (Auto-start on Windows)** - starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v1.5 (Cloud + laptop)** - usable from your iPhone even when the laptop is off; starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -93,6 +93,52 @@ No administrator rights or password are needed. Check it worked: open `http://12
 **Alternative: the Startup folder.** Press Win+R, run `shell:startup`, and drop in a shortcut to `scripts\start_jarvis.bat` (right-click the shortcut -> Properties -> Run: *Minimized*). It starts JARVIS at log on too and the launcher still restarts a crashed server, but a minimized console window stays in your taskbar and there is no Task Scheduler management. Use one method or the other; if you accidentally use both, the port check stops a second copy. To undo, delete the shortcut.
 
 **Test it end to end** (about 3 minutes; uses a throwaway task, refuses to run if something already holds the port, cleans up after itself): `powershell -ExecutionPolicy Bypass -File scripts\test_autostart.ps1`
+
+## Use it when the laptop is off (v1.5)
+
+JARVIS can run on a small always-on cloud server, so the iPhone app opens and works even while the laptop is off.
+
+**How the work is split.** The cloud server runs chat, memory, web search, drafts, voice input, the activity log and Approvals. Anything that needs the laptop's disk runs on the laptop: files and folders, git, projects, reports, installs and WhatsApp sending. The laptop dials out to the cloud over Tailscale. Nothing on the laptop listens for the cloud.
+
+- **Laptop on:** everything works from the phone. The laptop prepares each change, decides its tier (with its own sandbox and sensitive folders), and runs it after you approve it on the phone.
+- **Laptop off:** chat, memory and web still work. Reading laptop files fails with a clear message. A change you ask for is **queued**, not approved. When the laptop links again it shows up in Approvals like any other change. Queued jobs expire after 24 hours. Approving an existing card is refused (it stays pending) until the laptop is back.
+- **The status card** shows Laptop: Online/Offline and any jobs waiting for it.
+- **Laptop only:** the Project Builder and WhatsApp linking (the QR code) work directly on the laptop. Use the laptop dashboard (http://127.0.0.1:5000) for those.
+
+**1. Get a free server.** Any Ubuntu 22.04/24.04 VM you can SSH into. Free options (both need a card at sign-up, and both are $0 within the free limits):
+- Oracle Cloud "Always Free": a `VM.Standard.E2.1.Micro` (AMD, x86) in the Mumbai or Hyderabad region, with the Ubuntu 24.04 image.
+- Google Cloud "Always Free": an `e2-micro` in us-west1 / us-central1 / us-east1 with a standard 30 GB disk.
+
+Use an x86 (AMD/Intel) machine. No inbound ports need to be opened apart from SSH.
+
+**2. Tailscale everywhere.** The laptop, the iPhone and the server must be signed in to the **same** Tailscale account. The server is never published to the internet (no funnel).
+
+**3. Install it from the laptop** (PowerShell, from the `jarvis` folder):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\push_cloud.ps1 -Server ubuntu@<server-ip> -Key C:\path\to\ssh-key -WithData
+```
+
+The script:
+1. Creates a link secret. The laptop keeps the secret in `.env` (`JARVIS_LINK_TOKEN`); the server only gets its hash.
+2. Builds the dashboard.
+3. Uploads the code and a server `.env`. That file holds your token hash, the link hash and your AI keys.
+4. Installs a `jarvis` systemd service on the server.
+5. Joins the server to Tailscale; it prints a sign-in link the first time.
+6. Writes `JARVIS_CLOUD_URL` into the laptop's `.env`.
+
+Use `-WithData` only the first time: it copies your memories and chat history to the server. Run the script again without it whenever you update JARVIS.
+
+**4. Restart JARVIS on the laptop.** The status card on the laptop dashboard then shows **Cloud link: Linked**.
+
+**5. On the iPhone** (Tailscale on): open `https://jarvis-cloud.<tailnet>.ts.net` in Safari, sign in with your usual token, then Share -> Add to Home Screen.
+
+**Security notes**
+- The phone, the laptop and the server only talk inside your tailnet. On the server, JARVIS listens on 127.0.0.1 only.
+- The link secret is separate from your access token. A wrong link secret counts toward the same 5-tries lockout.
+- Treat the server like the laptop: it holds your AI keys and can ask the laptop to run changes you have approved. The laptop still applies its own sandbox, re-checks every change before running it, and logs each request from the cloud in its own activity log (`cloud_request`, `cloud_action_run`).
+- Changing the token in Settings changes it only on the server you are signed in to.
+- Server logs: `sudo journalctl -u jarvis -n 100`. Restart: `sudo systemctl restart jarvis`.
 
 ## Voice (v0.8)
 

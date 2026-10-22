@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 class ConfigError(Exception):
@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     # Every change there is Tier 3 (its own approval). JARVIS's own folder is always refused.
     jarvis_extra_folders: str = ""
     jarvis_allowed_origins: str = ""  # comma-separated extra dashboard origins, e.g. https://pc.tail1234.ts.net
+    # --- v1.5 Cloud + laptop ---
+    # "local" (default): everything runs on this PC. "cloud": an always-on server; laptop tools (files, git, projects,
+    # installs, WhatsApp sending) are run by the laptop over the laptop link, and queued while it is offline.
+    jarvis_role: str = "local"
+    jarvis_link_token_hash: str = ""  # cloud: SHA-256 of the laptop link secret
+    jarvis_cloud_url: str = ""  # laptop: e.g. https://jarvis-cloud.tail1234.ts.net - empty = no link
+    jarvis_link_token: str = ""  # laptop: the link secret itself (python -m backend.scripts.make_link_token)
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
 
@@ -99,12 +106,50 @@ class Settings(BaseSettings):
             raise ValueError("must not be empty")
         return v
 
+    @field_validator("jarvis_role")
+    @classmethod
+    def _role(cls, v: str) -> str:
+        v = (v or "local").strip().lower()
+        if v not in ("local", "cloud"):
+            raise ValueError("must be 'local' or 'cloud'")
+        return v
+
+    @field_validator("jarvis_cloud_url")
+    @classmethod
+    def _cloud_url(cls, v: str) -> str:
+        v = (v or "").strip().rstrip("/")
+        if not v:
+            return ""
+        scheme, _, rest = v.partition("://")
+        host = rest.split("/", 1)[0].rsplit(":", 1)[0].strip("[]").lower()
+        if scheme == "https" or (scheme == "http" and host in ("127.0.0.1", "::1", "localhost")):
+            return v
+        raise ValueError("must start with https:// (plain http only for 127.0.0.1)")
+
     @model_validator(mode="after")
     def _network_exposure_needs_token(self):
         # Redundant with the required-field check, but states the rule explicitly (spec R0.5.1).
         if self.jarvis_host.lower().strip("[]") not in ("127.0.0.1", "::1", "localhost") and not self.jarvis_token_hash:
             raise ValueError("refusing to bind to a non-loopback host without JARVIS_TOKEN_HASH")
         return self
+
+    @model_validator(mode="after")
+    def _link_settings(self):
+        if self.jarvis_role == "cloud":
+            h = self.jarvis_link_token_hash.strip().lower()
+            if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
+                raise ValueError("JARVIS_ROLE=cloud needs JARVIS_LINK_TOKEN_HASH (run: python -m "
+                                 "backend.scripts.make_link_token on the laptop)")
+            self.jarvis_link_token_hash = h
+            if self.jarvis_cloud_url:
+                raise ValueError("JARVIS_CLOUD_URL is for the laptop; the cloud server must not set it")
+        elif self.jarvis_cloud_url and len(self.jarvis_link_token.strip()) < 32:
+            raise ValueError("JARVIS_CLOUD_URL needs JARVIS_LINK_TOKEN (run: python -m backend.scripts.make_link_token)")
+        return self
+
+    @property
+    def is_cloud(self) -> bool:
+        return self.jarvis_role == "cloud"
 
     # ---- the active model provider ----
     @property

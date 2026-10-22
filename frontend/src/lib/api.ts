@@ -156,6 +156,11 @@ export interface StatusInfo {
   uptime_seconds: number;
   pending_approvals: number;
   gemini: { configured: boolean; provider?: string; reachable: boolean | null; last_check: string | null };
+  role?: "local" | "cloud";
+  // cloud server: the laptop link and the changes waiting for the laptop
+  laptop?: { connected: boolean; last_seen: string | null; queued: number; queued_jobs: string[] };
+  // laptop: its link to the cloud server
+  cloud_link?: { url: string; connected: boolean; last_error: string | null };
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -10,6 +10,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import PureWindowsPath
 
 from ..tools.messaging import mask_phone
 from ..tools.registry import ToolContext, ToolRegistry
@@ -184,6 +185,14 @@ class Agent:
                        "`send_whatsapp` (it waits for the user's Approve tap), even if earlier replies in this chat only "
                        "made drafts. Use `draft_whatsapp` only if the user asks for a draft/link or send_whatsapp fails.")
         extra = getattr(self.ctx, "extra_roots", ())
+        link = getattr(self.registry, "link", None)
+        if link is not None:  # v1.5 cloud
+            prompt += ("\n- You run on an always-on server. Files, folders, git, projects, reports, installs and WhatsApp "
+                       "sending happen on the user's LAPTOP. " +
+                       ("The laptop is ONLINE." if link.connected else
+                        "The laptop is OFFLINE right now: reading its files fails, and a change you propose is queued "
+                        "and shows up in Approvals once the laptop is on. Say so plainly; never claim it is done."))
+            extra = tuple(PureWindowsPath(p) for p in link.info.get("extra_folders") or ())
         if extra:
             prompt += ("\n- Besides the workspace, the file tools (list_directory, read_file, create_folder, write_file, "
                        "move_path, rename_path, delete_path) may use these folders by FULL path: "

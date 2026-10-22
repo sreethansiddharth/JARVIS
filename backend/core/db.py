@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS activity_log (
     data TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_log(ts);
+CREATE TABLE IF NOT EXISTS laptop_queue (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued','proposed','failed','expired')),
+    action_id TEXT,
+    error TEXT
+);
 CREATE TABLE IF NOT EXISTS sensitive_folders (
     path TEXT PRIMARY KEY,
     created_at TEXT NOT NULL

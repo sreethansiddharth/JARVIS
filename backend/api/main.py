@@ -66,11 +66,26 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
                       blocked_roots=(PROJECT_ROOT, settings.jarvis_db_path, settings.jarvis_log_dir,
                                      settings.jarvis_db_path.parent / "whatsapp",
                                      settings.jarvis_db_path.parent / "projects"))
-    if whatsapp is None and settings.jarvis_whatsapp_send:
-        from ..tools.whatsapp_web import WhatsAppService
-        whatsapp = WhatsAppService(settings.jarvis_db_path.parent / "whatsapp", settings.jarvis_whatsapp_daily_cap,
-                                   logger=logger)
-    registry = build_default_registry(search_fn, settings.jarvis_phone_country_code, whatsapp)
+    link = laptop_queue = cloud_link = None
+    if settings.is_cloud:
+        # v1.5: tools that need the laptop's disk run there. The cloud never drives a browser or watches a microphone,
+        # but it offers send_whatsapp when sending is on (the laptop does the sending).
+        from ..link.cloud import LaptopLink, LaptopQueue
+        from ..link.remote import RemoteRegistry
+
+        redactor.add_secret(settings.jarvis_link_token_hash)
+        link = LaptopLink(settings.jarvis_link_token_hash, logger, hub)
+        registry = RemoteRegistry(link)
+        for t in build_default_registry(search_fn, settings.jarvis_phone_country_code,
+                                        object() if settings.jarvis_whatsapp_send else None).all():
+            registry.register(t)
+        whatsapp, wake = None, None
+    else:
+        if whatsapp is None and settings.jarvis_whatsapp_send:
+            from ..tools.whatsapp_web import WhatsAppService
+            whatsapp = WhatsAppService(settings.jarvis_db_path.parent / "whatsapp", settings.jarvis_whatsapp_daily_cap,
+                                       logger=logger)
+        registry = build_default_registry(search_fn, settings.jarvis_phone_country_code, whatsapp)
     project_store = ProjectStore(settings.jarvis_db_path)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,
@@ -78,6 +93,16 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         projects=project_store, auto_daily_cap=settings.jarvis_auto_approve_daily_cap,
     )
     approval_service.expire_stale()
+    if link is not None:
+        laptop_queue = LaptopQueue(settings.jarvis_db_path, logger)
+        approval_service.laptop_queue = laptop_queue
+        link.on_connect.append(lambda: laptop_queue.flush(approval_service))
+    elif settings.jarvis_cloud_url:
+        from ..link.laptop import LinkClient
+
+        redactor.add_secret(settings.jarvis_link_token)
+        cloud_link = LinkClient(settings.jarvis_cloud_url, settings.jarvis_link_token, registry, ctx,
+                                approval_service, logger)
 
     # Project Builder: one model client per role (planner / builder / integration), so a stronger model can be routed
     # to planning and integration. Roles without their own model fall back to the main one.
@@ -87,7 +112,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         project_llms = {"planner": _role(settings.jarvis_model_planner), "builder": _role(settings.jarvis_model_builder),
                         "integration": _role(settings.jarvis_model_integration)}
     builder = None
-    if project_llms:
+    if project_llms and not settings.is_cloud:  # the Project Builder works directly on the disk: laptop only
         project_llms = {"planner": project_llms.get("planner") or project_llms["builder"],
                         "builder": project_llms["builder"],
                         "integration": project_llms.get("integration") or project_llms["builder"]}
@@ -108,6 +133,10 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         hub.bind(asyncio.get_running_loop())
+        if link is not None:
+            link.bind(asyncio.get_running_loop())
+        if cloud_link is not None:
+            cloud_link.start()
         if wake:
             wake.start()
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
@@ -117,6 +146,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             logger.log("network_exposure_warning", f"Configured to listen on {settings.jarvis_host}: reachable from "
                        "other devices. Prefer JARVIS_HOST=127.0.0.1 with `tailscale serve`.", host=settings.jarvis_host)
         yield
+        if cloud_link is not None:
+            await cloud_link.stop()
         if wake:
             wake.stop()
         logger.log("shutdown", "JARVIS stopped")
@@ -139,6 +170,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.llm_status = llm_status
     app.state.approval_limiter = RateLimiter(30, 60)
     app.state.started_at = time.monotonic()
+    app.state.link = link  # cloud: the laptop connection (None elsewhere)
+    app.state.laptop_queue = laptop_queue
+    app.state.cloud_link = cloud_link  # laptop: the connection to the cloud (None when not linked)
 
     # CORS: the dashboard is same-origin, so by default NO cross-origin caller is allowed. Extra origins
     # (e.g. your Tailscale https name) come from JARVIS_ALLOWED_ORIGINS. Added before the headers middleware
@@ -165,11 +199,17 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     @app.get("/api/status", dependencies=[Depends(require_auth)])
     def status():
-        return {
-            "status": "ok", "version": VERSION, "uptime_seconds": uptime(),
+        out = {
+            "status": "ok", "version": VERSION, "uptime_seconds": uptime(), "role": settings.jarvis_role,
             "pending_approvals": len(approval_service.list("pending")),
             "gemini": {"configured": agent is not None, "provider": settings.llm_provider_label, **llm_status},
         }
+        if link is not None:
+            queued = laptop_queue.queued()
+            out["laptop"] = {**link.status(), "queued": len(queued), "queued_jobs": [q["summary"] for q in queued[:10]]}
+        if cloud_link is not None:
+            out["cloud_link"] = cloud_link.status()
+        return out
 
     # Everything else under /api requires auth.
     for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
@@ -227,6 +267,13 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         finally:
             pump_task.cancel()
             hub.unsubscribe(queue)
+
+    if link is not None:
+        @app.websocket("/ws/laptop")
+        async def laptop_endpoint(ws: WebSocket):
+            """The laptop link (v1.5). The first frame must be {"type":"hello","token":<link secret>}."""
+            ip = client_ip(ws.client.host if ws.client else None, ws.headers.get("x-forwarded-for"))
+            await link.serve(ws, ip, app.state.guard)
 
     _mount_frontend(app, frontend_dist if frontend_dist is not None else DEFAULT_DIST)
     return app

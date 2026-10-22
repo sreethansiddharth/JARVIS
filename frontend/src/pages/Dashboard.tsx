@@ -120,6 +120,7 @@ export default function Dashboard({ onSettings, onProjects, onLogout }: { onSett
               setActivity((a) => [e.entry, ...a].slice(0, 500));
               if (e.entry.type.startsWith("memory_")) setMemVersion((v) => v + 1);
               if (e.entry.type.startsWith("auto_approve")) refreshAuto();
+              if (e.entry.type.startsWith("laptop_") || e.entry.type.startsWith("cloud_link_")) refreshStatus();
               if (e.entry.type.startsWith("action_")) {
                 refreshApprovals();
                 refreshStatus();
