@@ -23,7 +23,17 @@ type WsState = "connecting" | "up" | "down";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
 
-export default function Dashboard({ onSettings, onProjects, onLogout }: { onSettings: () => void; onProjects: () => void; onLogout: () => void }) {
+export default function Dashboard({
+  onSettings,
+  onProjects,
+  onFactory,
+  onLogout,
+}: {
+  onSettings: () => void;
+  onProjects: () => void;
+  onFactory?: () => void;
+  onLogout: () => void;
+}) {
   const [tab, setTab] = useState<Tab>("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -237,6 +247,11 @@ export default function Dashboard({ onSettings, onProjects, onLogout }: { onSett
           <button type="button" onClick={onProjects} className="hud-chip min-h-10 px-2 sm:px-3">
             Projects
           </button>
+          {onFactory && (
+            <button type="button" onClick={onFactory} className="hud-chip min-h-10 px-2 sm:px-3" title="Agent Factory">
+              Agents
+            </button>
+          )}
           <button type="button" onClick={onSettings} className="hud-chip min-h-10 px-2 sm:px-3">
             Settings
           </button>

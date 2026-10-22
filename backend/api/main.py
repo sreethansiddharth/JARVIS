@@ -21,6 +21,9 @@ from ..core.project_builder import ProjectBuilder
 from ..core.project_runtime import Runtime
 from ..core.projects import ProjectStore
 from ..core.logger import ActivityLogger, Redactor
+from ..factory import chat_tools as factory_chat_tools
+from ..factory.service import FactoryService
+from ..factory.store import FactoryStore
 from ..memory.store import MemoryStore
 from ..voice.stt import make_transcriber
 from ..voice.wakeword import WakeWordService
@@ -28,7 +31,7 @@ from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
+from .routes import activity, approvals, chat, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
@@ -37,7 +40,7 @@ WS_AUTH_TIMEOUT_SECONDS = 5
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
                guard: LoginGuard | None = None, transcriber=None, wake_factory=None,
                project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None,
-               env_path: Path | None = None) -> FastAPI:
+               env_path: Path | None = None, factory_llm=None, factory_inline: bool = False) -> FastAPI:
     if settings is None:  # loaded from .env, so a changed access token is saved back there
         settings = load_settings_or_exit()
         env_path = env_path or PROJECT_ROOT / ".env"
@@ -65,7 +68,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
                       extra_roots=tuple(settings.extra_folders),
                       blocked_roots=(PROJECT_ROOT, settings.jarvis_db_path, settings.jarvis_log_dir,
                                      settings.jarvis_db_path.parent / "whatsapp",
-                                     settings.jarvis_db_path.parent / "projects"))
+                                     settings.jarvis_db_path.parent / "projects",
+                                     settings.jarvis_db_path.parent / "factory"))
     link = laptop_queue = cloud_link = None
     if settings.is_cloud:
         # v1.5: tools that need the laptop's disk run there. The cloud never drives a browser or watches a microphone,
@@ -121,6 +125,19 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             data_dir=settings.jarvis_db_path.parent / "projects", check_runner=check_runner, screenshot_fn=screenshot_fn))
         builder.recover()
 
+    # v1.6 Agent Factory: its own tables and model client; saves its agents propose go through the approval gate.
+    if factory_llm is None and settings.llm_configured:
+        factory_llm = make_llm(settings, settings.jarvis_model_factory or None) if settings.jarvis_model_factory else llm
+    factory = FactoryService(FactoryStore(settings.jarvis_db_path), settings, logger, llm=factory_llm,
+                             approvals=approval_service, workspace=settings.jarvis_workspace,
+                             workers=settings.jarvis_factory_workers, inline=factory_inline)
+    if factory_llm is not None:  # without a model there is nothing a factory agent could run
+        for t in factory_chat_tools.make_tools(factory):
+            registry.register(t)
+        if link is not None:  # the factory's data lives on this server, not on the laptop
+            registry.cloud_tools |= factory_chat_tools.TOOL_NAMES
+    factory.recover()
+
     llm_status: dict = {"reachable": None, "last_check": None}
 
     def record_llm(ok: bool) -> None:
@@ -150,6 +167,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             await cloud_link.stop()
         if wake:
             wake.stop()
+        factory.shutdown()
         logger.log("shutdown", "JARVIS stopped")
 
     app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan)
@@ -160,6 +178,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.approvals = approval_service
     app.state.project_store = project_store
     app.state.builder = builder
+    app.state.factory = factory
+    app.state.factory_limiter = RateLimiter(120, 60)
     app.state.hub = hub
     app.state.transcriber = transcriber
     app.state.wake = wake
@@ -213,7 +233,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     # Everything else under /api requires auth.
     for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
-              wa_routes.router):
+              wa_routes.router, factory_routes.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

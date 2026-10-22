@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 
 class ConfigError(Exception):
@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     jarvis_link_token_hash: str = ""  # cloud: SHA-256 of the laptop link secret
     jarvis_cloud_url: str = ""  # laptop: e.g. https://jarvis-cloud.tail1234.ts.net - empty = no link
     jarvis_link_token: str = ""  # laptop: the link secret itself (python -m backend.scripts.make_link_token)
+    # --- v1.6 Agent Factory ---
+    jarvis_factory_monthly_calls: int = 300  # default monthly model-call budget for a new organization
+    jarvis_factory_max_upload_mb: int = 10
+    jarvis_factory_workers: int = 2  # background jobs (document processing, evaluations, runs) at the same time
+    jarvis_factory_cost_per_1k_tokens: float = 0.0  # for cost ESTIMATES only; 0 = don't show a cost
+    jarvis_model_factory: str = ""  # optional model for factory agents (active provider); empty = the main model
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -181,15 +182,22 @@ class ApprovalService:
             "result": json.loads(row["result"]) if row["result"] else None,
             "requires_confirmation": dangerous, "confirm_target": _basename(paths[0]) if dangerous and paths else None,
             "project_id": row["project_id"], "agent_id": row["agent_id"], "auto_approved": bool(row["auto"]),
-            "agent_label": self._agent_label(row["agent_id"]),
+            "agent_label": self._agent_label(row["agent_id"], row["project_id"]),
         }
 
-    def _agent_label(self, agent_id: str | None) -> str | None:
+    def _agent_label(self, agent_id: str | None, project_id: str | None = None) -> str | None:
         if not agent_id:
             return None
+        factory = str(project_id or "").startswith("factory:")  # v1.6: proposed by an Agent Factory run
         with connect(self.db_path) as conn:
-            r = conn.execute("SELECT name FROM project_agents WHERE id = ?", (agent_id,)).fetchone()
-        return r["name"] if r else None
+            try:
+                r = conn.execute("SELECT name FROM factory_agents WHERE id = ?" if factory else
+                                 "SELECT name FROM project_agents WHERE id = ?", (agent_id,)).fetchone()
+            except sqlite3.OperationalError:  # no Agent Factory tables in this database
+                r = None
+        if not r:
+            return None
+        return f"Factory agent: {r['name']}" if factory else r["name"]
 
     def expire_stale(self) -> int:
         cutoff = (_now() - self.ttl).isoformat()

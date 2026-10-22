@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { clearToken, getToken } from "./lib/api";
 import Dashboard from "./pages/Dashboard";
+import Factory from "./pages/Factory";
 import Login from "./pages/Login";
 import Projects from "./pages/Projects";
 import Settings from "./pages/Settings";
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(() => !!getToken());
-  const [page, setPage] = useState<"dashboard" | "settings" | "projects">("dashboard");
+  const [page, setPage] = useState<"dashboard" | "settings" | "projects" | "factory">("dashboard");
 
   const logout = () => {
     clearToken();
@@ -24,5 +25,13 @@ export default function App() {
   if (!authed) return <Login onLoggedIn={() => setAuthed(true)} />;
   if (page === "settings") return <Settings onBack={() => setPage("dashboard")} onLogout={logout} />;
   if (page === "projects") return <Projects onBack={() => setPage("dashboard")} onLogout={logout} />;
-  return <Dashboard onSettings={() => setPage("settings")} onProjects={() => setPage("projects")} onLogout={logout} />;
+  if (page === "factory") return <Factory onBack={() => setPage("dashboard")} onLogout={logout} />;
+  return (
+    <Dashboard
+      onSettings={() => setPage("settings")}
+      onProjects={() => setPage("projects")}
+      onFactory={() => setPage("factory")}
+      onLogout={logout}
+    />
+  );
 }

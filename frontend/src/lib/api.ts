@@ -163,6 +163,19 @@ export interface StatusInfo {
   cloud_link?: { url: string; connected: boolean; last_error: string | null };
 }
 
+/** FastAPI error detail: a string, a {message, errors} object (Agent Factory validation), or a list (422). */
+export function errorText(detail: unknown, status: number): string {
+  if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && "message" in detail) {
+    const d = detail as { message: string; errors?: string[] };
+    return d.errors && d.errors.length ? `${d.message} ${d.errors.join("; ")}` : d.message;
+  }
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((e) => (e && typeof e === "object" && "msg" in e ? String((e as { msg: unknown }).msg) : String(e))).join("; ");
+  }
+  return `Request failed (${status}).`;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers = new Headers(init.headers);
@@ -186,8 +199,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     /* non-JSON body */
   }
   if (!res.ok) {
-    const detail = (body as { detail?: unknown } | null)?.detail;
-    throw new ApiError(typeof detail === "string" ? detail : `Request failed (${res.status}).`, res.status);
+    throw new ApiError(errorText((body as { detail?: unknown } | null)?.detail, res.status), res.status);
   }
   return body as T;
 }

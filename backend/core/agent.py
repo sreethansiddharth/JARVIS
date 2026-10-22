@@ -184,6 +184,11 @@ class Agent:
             prompt += ("\n- WhatsApp SENDING IS ON: for any request to send/message someone on WhatsApp, call "
                        "`send_whatsapp` (it waits for the user's Approve tap), even if earlier replies in this chat only "
                        "made drafts. Use `draft_whatsapp` only if the user asks for a draft/link or send_whatsapp fails.")
+        if self.registry.get("factory_run_agent") is not None:  # v1.6
+            prompt += ("\n- Agent Factory: the user builds AI agents for their businesses in the Agent Factory page. "
+                       "`factory_list_agents` lists the DEPLOYED ones; `factory_run_agent` runs one and returns its result "
+                       "(report it faithfully, including needs_review or failures). You cannot create, test, deploy or "
+                       "change agents from chat: tell the user to use the Agent Factory page for that.")
         extra = getattr(self.ctx, "extra_roots", ())
         link = getattr(self.registry, "link", None)
         if link is not None:  # v1.5 cloud
