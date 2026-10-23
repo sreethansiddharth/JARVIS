@@ -27,14 +27,17 @@ export default function Dashboard({
   onSettings,
   onProjects,
   onFactory,
+  onCrew,
   onLogout,
 }: {
   onSettings: () => void;
   onProjects: () => void;
   onFactory?: () => void;
+  onCrew?: () => void;
   onLogout: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("chat");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -243,21 +246,46 @@ export default function Dashboard({
             aria-hidden
           />
         </div>
-        <div className="flex items-center gap-2 md:gap-3">
-          <button type="button" onClick={onProjects} className="hud-chip min-h-10 px-2 sm:px-3">
-            Projects
+        <div className="relative flex items-center gap-2 md:gap-3">
+          {/* phones: the page buttons fold into one Menu so they never cover the logo */}
+          <button
+            type="button"
+            onClick={() => setMenuOpen(!menuOpen)}
+            aria-expanded={menuOpen}
+            aria-controls="page-menu"
+            className="hud-chip min-h-10 px-3 sm:hidden"
+          >
+            Menu
           </button>
-          {onFactory && (
-            <button type="button" onClick={onFactory} className="hud-chip min-h-10 px-2 sm:px-3" title="Agent Factory">
-              Agents
-            </button>
-          )}
-          <button type="button" onClick={onSettings} className="hud-chip min-h-10 px-2 sm:px-3">
-            Settings
-          </button>
-          <button type="button" onClick={onLogout} className="hud-chip min-h-10 whitespace-nowrap px-2 sm:px-3">
-            Log out
-          </button>
+          <div
+            id="page-menu"
+            className={`${menuOpen ? "flex" : "hidden"} absolute right-0 top-12 z-20 min-w-44 flex-col gap-2 rounded-lg border border-accent/30 bg-bg/95 p-2 shadow-lg sm:static sm:flex sm:min-w-0 sm:flex-row sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none md:gap-3`}
+          >
+            {(
+              [
+                ["Projects", onProjects, "Project Builder"],
+                ["Crew", onCrew, "Task Crew: several tasks at once"],
+                ["Agents", onFactory, "Agent Factory"],
+                ["Settings", onSettings, "Settings"],
+                ["Log out", onLogout, "Log out"],
+              ] as [string, (() => void) | undefined, string][]
+            )
+              .filter(([, fn]) => fn)
+              .map(([label, fn, title]) => (
+                <button
+                  key={label}
+                  type="button"
+                  title={title}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    fn!();
+                  }}
+                  className="hud-chip min-h-10 whitespace-nowrap px-3 text-left sm:px-3"
+                >
+                  {label}
+                </button>
+              ))}
+          </div>
           <div className="hidden border-l border-accent/20 pl-3 lg:block">
             <HudClock />
           </div>

@@ -272,6 +272,18 @@ Describe a project and JARVIS plans it, builds it version by version with one su
 
 API: `POST /api/projects`, `GET /api/projects[/{id}]`, `POST /api/projects/{id}/plan|approve-plan|pause|resume|cancel|continue|auto-approve|auto-approve/pause`, `POST /api/projects/auto-approve/pause-all`, `GET /api/projects/{id}/logs|files|screenshots/{name}`. Rendered web versions are screenshotted with headless Edge/Chrome if one is installed (skipped, and noted in the report, otherwise).
 
+## Task Crew - several things at once (v1.7)
+
+Give JARVIS a list and it works on all of it at the same time, **one agent per task**, on this PC with the normal tools (files and the extra folders, web search, git, projects, reports, WhatsApp/email drafts or sending, memory). Open the **Crew** button, or just list the tasks in chat ("do these: 1) ... 2) ... 3) ...").
+
+- **Starting.** From chat, JARVIS turns the list into **one approval card** ("Run 3 task(s) in parallel", with the list in its preview); nothing runs until you tap Approve (rejecting it cancels the list). On the Crew page, pressing **Start** is the approval. Turn on *Start them without asking* (Crew page) to skip the card for lists from chat.
+- **While they run.** Read-only steps run at once. Every change is a normal approval card labelled **Task: ...**, and that agent **waits for your decision** and then continues (rejected steps are not retried), so multi-step jobs can finish. The other agents keep working meanwhile. A task agent cannot start more task lists.
+- **Auto-approve small safe steps** (off by default, per list or as the default for chat lists): only Tier 1 *creating a new file or folder inside a project folder of the workspace*. Edits, deletes, moves, messages, installs and git always ask you. Uses the same daily cap and the same *pause auto-approval* switch as projects.
+- **Finished.** Each task ends with a short report (with draft buttons built by code, as in chat); when all are done, a summary is posted in chat. Cancel a task or the whole list (its open cards are withdrawn), and retry failed ones. Limits: 10 tasks per list, 20 model calls and 25 tool calls per task. After a restart, a task that was mid-way is marked *interrupted* (retry it); queued ones start.
+- **Speed.** `JARVIS_CREW_PARALLEL` (default 2) is how many agents call the model at the same moment. On Groq's free tier (8,000 tokens/minute) agents often wait for the rate limit, so a 3-task list can take a few minutes; a paid tier is much faster.
+
+API: `GET/POST /api/crew/lists`, `GET /api/crew/lists/{id}`, `POST /api/crew/lists/{id}/start|cancel`, `POST /api/crew/tasks/{id}/cancel|retry`, `POST /api/crew/settings`.
+
 ## Agent Factory (v1.6)
 
 A multi-agent "AI agent factory" for the businesses you work with, built from `Universal_AI_Agent_Factory_Requirements.md`. Open it with the **Agents** button on the dashboard. **Needs a configured model provider** (Gemini or Groq) for discovery, tests and runs; documents can be uploaded without one.

@@ -21,6 +21,8 @@ from ..core.project_builder import ProjectBuilder
 from ..core.project_runtime import Runtime
 from ..core.projects import ProjectStore
 from ..core.logger import ActivityLogger, Redactor
+from ..crew import service as crew_service
+from ..crew.store import CrewStore
 from ..factory import chat_tools as factory_chat_tools
 from ..factory.service import FactoryService
 from ..factory.store import FactoryStore
@@ -31,7 +33,7 @@ from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
+from .routes import activity, approvals, chat, crew as crew_routes, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 WS_AUTH_TIMEOUT_SECONDS = 5
@@ -138,6 +140,16 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             registry.cloud_tools |= factory_chat_tools.TOOL_NAMES
     factory.recover()
 
+    # v1.7 Task Crew: several tasks at once, one agent each, same tools and approval gate as chat.
+    crew = crew_service.Crew(CrewStore(settings.jarvis_db_path), llm, registry, ctx, approval_service, logger, hub,
+                             settings.jarvis_db_path, parallel=settings.jarvis_crew_parallel)
+    if llm is not None:
+        for t in crew_service.make_tools(crew):
+            registry.register(t)
+        if link is not None:  # the crew runs on this server; its agents' file tools still go to the laptop
+            registry.cloud_tools |= {*crew_service.TOOL_NAMES, crew_service.INTERNAL_START}
+    crew.recover()
+
     llm_status: dict = {"reachable": None, "last_check": None}
 
     def record_llm(ok: bool) -> None:
@@ -179,6 +191,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.project_store = project_store
     app.state.builder = builder
     app.state.factory = factory
+    app.state.crew = crew
     app.state.factory_limiter = RateLimiter(120, 60)
     app.state.hub = hub
     app.state.transcriber = transcriber
@@ -233,7 +246,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     # Everything else under /api requires auth.
     for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
-              wa_routes.router, factory_routes.router):
+              wa_routes.router, factory_routes.router, crew_routes.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

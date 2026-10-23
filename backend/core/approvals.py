@@ -66,7 +66,8 @@ class ApprovalService:
             return [Path(r["path"]) for r in conn.execute("SELECT path FROM sensitive_folders")]
 
     # ---- proposing ----
-    def propose(self, name: str, args: Any, project_id: str | None = None, agent_id: str | None = None) -> dict:
+    def propose(self, name: str, args: Any, project_id: str | None = None, agent_id: str | None = None,
+                auto_safe: bool = False) -> dict:
         """Called by the agent for write/dangerous tools. Never executes - except Tier 1 file/folder CREATION inside a
         project that has opted in to auto-approval (see _auto_ok). Returns the result the model sees."""
         if self.registry.needs_laptop(name):  # v1.5 cloud: the laptop prepares and classifies it
@@ -93,6 +94,8 @@ class ApprovalService:
             if proj["speed"] == "careful":  # careful: every action is approved on its own
                 mode = "safe"
             auto = self._auto_ok(proj, prepared, tier)
+        elif auto_safe and str(project_id or "").startswith("task:"):  # v1.7 Task Crew list that opted in
+            auto = self._auto_crew_ok(prepared, tier)
         action_id = uuid.uuid4().hex
         with connect(self.db_path) as conn:
             conn.execute(
@@ -155,6 +158,24 @@ class ApprovalService:
             return False
         return True
 
+    def _auto_crew_ok(self, prepared, tier: int) -> bool:
+        """Task Crew auto-approval: same narrow rule as projects - Tier 1 (so never sensitive), only CREATING a new file
+        or folder inside the workspace, not paused, under the daily cap for all Task Crew lists together."""
+        if self.auto_paused_everywhere() or tier != 1 or prepared.op not in ("create_file", "create_folder"):
+            return False
+        ws = Path(self.ctx.workspace).resolve()
+        if not prepared.paths or not all(ws in Path(x).resolve().parents for x in prepared.paths):
+            return False
+        start = _now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with connect(self.db_path) as conn:
+            n = conn.execute("SELECT COUNT(*) FROM pending_actions WHERE project_id LIKE 'task:%' AND auto = 1 AND created_at >= ?",
+                             (start,)).fetchone()[0]
+        if n >= self.auto_daily_cap:
+            self.logger.log("auto_approve_cap", "Daily Task Crew auto-approval cap reached; back to normal approvals",
+                            cap=self.auto_daily_cap)
+            return False
+        return True
+
     def cancel_project_actions(self, project_id: str) -> int:
         """Reject every still-pending action of a project (used when the build is cancelled)."""
         with connect(self.db_path) as conn:
@@ -189,14 +210,19 @@ class ApprovalService:
         if not agent_id:
             return None
         factory = str(project_id or "").startswith("factory:")  # v1.6: proposed by an Agent Factory run
+        crew = str(project_id or "").startswith("task:")  # v1.7: proposed by a Task Crew agent
+        sql = ("SELECT name FROM factory_agents WHERE id = ?" if factory else
+               "SELECT title AS name FROM crew_tasks WHERE id = ?" if crew else
+               "SELECT name FROM project_agents WHERE id = ?")
         with connect(self.db_path) as conn:
             try:
-                r = conn.execute("SELECT name FROM factory_agents WHERE id = ?" if factory else
-                                 "SELECT name FROM project_agents WHERE id = ?", (agent_id,)).fetchone()
-            except sqlite3.OperationalError:  # no Agent Factory tables in this database
+                r = conn.execute(sql, (agent_id,)).fetchone()
+            except sqlite3.OperationalError:  # those tables don't exist in this database
                 r = None
         if not r:
             return None
+        if crew:
+            return "Task: " + (r["name"] if len(r["name"]) <= 60 else r["name"][:57] + "...")
         return f"Factory agent: {r['name']}" if factory else r["name"]
 
     def expire_stale(self) -> int:

@@ -184,6 +184,14 @@ class Agent:
             prompt += ("\n- WhatsApp SENDING IS ON: for any request to send/message someone on WhatsApp, call "
                        "`send_whatsapp` (it waits for the user's Approve tap), even if earlier replies in this chat only "
                        "made drafts. Use `draft_whatsapp` only if the user asks for a draft/link or send_whatsapp fails.")
+        if self.registry.get("run_tasks") is not None:  # v1.7 Task Crew
+            prompt += ("\n- Several things at once: when the user lists 2+ SEPARATE tasks (or asks to do things in parallel/"
+                       "at the same time), call `run_tasks` once with one complete, self-contained instruction per task "
+                       "instead of doing them yourself one by one. Put EVERY listed item in the list and do none of them "
+                       "yourself in this reply. Keep the steps of one item together in one task (e.g. 'create folder trip "
+                       "with packing.md listing ...' is ONE task), because the tasks run at the same time. It starts after the user approves its card (unless they "
+                       "turned on starting without asking); each task's changes still need approval; a summary arrives in "
+                       "chat. Never claim the tasks are done when you start them.")
         if self.registry.get("factory_run_agent") is not None:  # v1.6
             prompt += ("\n- Agent Factory: the user builds AI agents for their businesses in the Agent Factory page. "
                        "`factory_list_agents` lists the DEPLOYED ones; `factory_run_agent` runs one and returns its result "

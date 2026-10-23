@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 
 class ConfigError(Exception):
@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     jarvis_factory_workers: int = 2  # background jobs (document processing, evaluations, runs) at the same time
     jarvis_factory_cost_per_1k_tokens: float = 0.0  # for cost ESTIMATES only; 0 = don't show a cost
     jarvis_model_factory: str = ""  # optional model for factory agents (active provider); empty = the main model
+    # --- v1.7 Task Crew ---
+    jarvis_crew_parallel: int = 2  # task agents calling the model at the same moment (free tiers limit tokens/minute)
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
 

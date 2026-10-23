@@ -22,8 +22,10 @@ const TONE: Record<string, string> = {
   testing: "border-accent/60 text-accent",
   running: "border-accent/60 text-accent",
   processing: "border-accent/60 text-accent",
+  needs_approval: "border-warn/60 text-warn",
+  interrupted: "border-warn/60 text-warn",
 };
-const LABEL: Record<string, string> = { needs_review: "needs review" };
+const LABEL: Record<string, string> = { needs_review: "needs review", needs_approval: "needs your approval" };
 
 export function Pill({ status }: { status: string }) {
   return (
