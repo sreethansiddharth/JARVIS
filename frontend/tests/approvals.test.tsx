@@ -125,3 +125,51 @@ describe("ApprovalPanel", () => {
     }
   });
 });
+
+describe("brain proposals (v1.11)", () => {
+  const brainCard = (over: Partial<NonNullable<Approval["brain"]>> = {}): Approval => ({
+    ...base,
+    id: "b1",
+    mode: "safe",
+    tier: 2,
+    agent_label: "Brain",
+    preview: "model text that must not be shown as the action",
+    brain: {
+      run_id: "r1",
+      tier: 2,
+      description: "Message Ravi about the lab",
+      reason: "Lab due tomorrow",
+      sensitive: ["password"],
+      influenced: true,
+      copied_external: false,
+      dry_run: false,
+      args: { path: "a.md", content: "[hidden: password]" },
+      has_hidden: true,
+      needs_content_confirm: true,
+      ...over,
+    },
+  });
+
+  it("shows the exact call, warnings and the AI note apart, and gates Approve on 'I've read it'", async () => {
+    const onApprove = vi.fn();
+    render(<ApprovalPanel approvals={[brainCard()]} busy={new Set()} error={null} onApprove={onApprove} onReject={vi.fn()} onApproveBatch={vi.fn()} />);
+    expect(screen.getByLabelText("Exact arguments").textContent).toContain('"content": "[hidden: password]"');
+    expect(screen.getByText(/Influenced by external content/)).toBeInTheDocument();
+    expect(screen.getByText(/Possibly sensitive: password/)).toBeInTheDocument();
+    expect(screen.getByText(/AI-written, not the action/)).toBeInTheDocument();
+    expect(screen.queryByText("model text that must not be shown as the action")).toBeNull();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).toBeDisabled(); // default is No
+    await userEvent.click(screen.getByLabelText(/I've read the exact content/));
+    await userEvent.click(approve);
+    expect(onApprove).toHaveBeenCalledWith("b1", undefined, true);
+  });
+
+  it("never offers brain proposals as a batch and marks dry runs", () => {
+    const a = brainCard({ needs_content_confirm: false, dry_run: true });
+    render(<ApprovalPanel approvals={[a, { ...a, id: "b2" }]} busy={new Set()} error={null} onApprove={vi.fn()} onReject={vi.fn()} onApproveBatch={vi.fn()} />);
+    expect(screen.queryByText(/Approve all/)).toBeNull();
+    expect(screen.getAllByText(/Dry run: approving runs nothing/)).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Approve" })[0]).toBeEnabled();
+  });
+});

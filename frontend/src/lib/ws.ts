@@ -7,7 +7,8 @@ export type WsEvent =
   | { type: "activity"; entry: { ts: string; type: string; message: string; data: Record<string, unknown> } }
   | { type: "approvals_changed" }
   | { type: "wake" } // the wake word was heard: may START listening, nothing more
-  | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[] };
+  | { type: "claude"; session_id: string } // a Claude Code project changed (v1.8)
+  | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[]; conversation_id?: string };
 
 export const CLOSE_UNAUTHORIZED = 4401;
 export const BACKOFF_BASE_MS = 1000;

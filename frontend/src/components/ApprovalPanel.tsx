@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Approval } from "../lib/api";
+import { api, type Approval } from "../lib/api";
 
 /** The Approve button is enabled for normal actions, and for dangerous ones only once the exact name is typed. */
 export function canApprove(a: Pick<Approval, "requires_confirmation" | "confirm_target">, typed: string): boolean {
@@ -11,7 +11,7 @@ interface Props {
   approvals: Approval[];
   busy: Set<string>;
   error: string | null;
-  onApprove: (id: string, confirmName?: string) => void;
+  onApprove: (id: string, confirmName?: string, confirmContent?: boolean) => void;
   onReject: (id: string) => void;
   onApproveBatch: (ids: string[]) => void;
   /** True while at least one project has auto-approval running: show the always-visible Pause button. */
@@ -25,9 +25,70 @@ const TIER_STYLE: Record<number, string> = {
   3: "border-danger/50 text-danger",
 };
 
+/** v1.11: what the brain proposed - the EXACT tool call (sensitive values hidden until revealed), its warnings, and its
+ *  AI-written note kept clearly apart. */
+function BrainBlock({ a, readIt, setReadIt }: { a: Approval; readIt: boolean; setReadIt: (v: boolean) => void }) {
+  const b = a.brain!;
+  const [shown, setShown] = useState<Record<string, unknown> | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="mt-3 space-y-2 text-sm">
+      {b.dry_run && <p className="rounded border border-accent/50 bg-accent/10 px-2 py-1 text-xs text-accent">Dry run: approving runs nothing.</p>}
+      {b.influenced && (
+        <p className="rounded border border-warn/60 bg-warn/10 px-2 py-1 text-xs text-warn">
+          Influenced by external content: this run read emails/files. Check the exact call below.
+        </p>
+      )}
+      {b.copied_external && <p className="rounded border border-warn/60 bg-warn/10 px-2 py-1 text-xs text-warn">Contains text copied from an email or file.</p>}
+      {b.sensitive.length > 0 && (
+        <p className="rounded border border-danger/60 bg-danger/10 px-2 py-1 text-xs text-danger">Possibly sensitive: {b.sensitive.join(", ").replace(/_/g, " ")}</p>
+      )}
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs uppercase tracking-wider text-muted">Exact call: {a.tool}</span>
+          {b.has_hidden && (
+            <button
+              type="button"
+              className="text-xs text-accent underline"
+              onClick={() =>
+                shown
+                  ? setShown(null)
+                  : api
+                      .brainReveal(a.id)
+                      .then((r) => setShown(r.arguments))
+                      .catch((e) => setErr(e instanceof Error ? e.message : "Could not reveal."))
+              }
+            >
+              {shown ? "Hide" : "Reveal hidden values"}
+            </button>
+          )}
+        </div>
+        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-bg p-2 font-mono text-xs" aria-label="Exact arguments">
+          {JSON.stringify(shown ?? b.args, null, 2)}
+        </pre>
+        {err && <p className="text-xs text-danger">{err}</p>}
+      </div>
+      {(b.description || b.reason) && (
+        <p className="rounded border border-line p-2 text-xs text-muted">
+          <span className="font-semibold">Brain's note (AI-written, not the action):</span> {b.description}
+          {b.reason ? ` — ${b.reason}` : ""}
+        </p>
+      )}
+      {b.needs_content_confirm && (
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1 h-5 w-5" checked={readIt} onChange={(e) => setReadIt(e.target.checked)} />
+          <span>I've read the exact content above and approve sending/using exactly that.</span>
+        </label>
+      )}
+    </div>
+  );
+}
+
 function Card({ a, busy, onApprove, onReject }: { a: Approval; busy: boolean } & Pick<Props, "onApprove" | "onReject">) {
   const [typed, setTyped] = useState("");
-  const ok = canApprove(a, typed);
+  const [readIt, setReadIt] = useState(false);
+  const needsRead = !!a.brain?.needs_content_confirm || (!!a.influenced && !a.brain);
+  const ok = canApprove(a, typed) && (!needsRead || readIt);
   return (
     <li className="rounded-xl border border-line bg-panel-2 p-4" data-testid={`approval-${a.id}`}>
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
@@ -46,7 +107,23 @@ function Card({ a, busy, onApprove, onReject }: { a: Approval; busy: boolean } &
           ))}
         </ul>
       )}
-      {a.preview && (
+      {a.brain && <BrainBlock a={a} readIt={readIt} setReadIt={setReadIt} />}
+      {a.influenced && !a.brain && (
+        <div className="mt-3 space-y-2 text-sm">
+          <p className="rounded border border-warn/60 bg-warn/10 px-2 py-1 text-xs text-warn">
+            Proposed after reading outside content (an email, message, file or web page), and it sends data out. Check every word
+            below: outside text can try to steer JARVIS.
+          </p>
+          <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-bg p-2 font-mono text-xs" aria-label="Exact arguments">
+            {JSON.stringify(a.arguments, null, 2)}
+          </pre>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1 h-5 w-5" checked={readIt} onChange={(e) => setReadIt(e.target.checked)} />
+            <span>I've read the exact content above and approve sending exactly that.</span>
+          </label>
+        </div>
+      )}
+      {a.preview && !a.brain && (
         <pre className="mt-3 max-h-56 overflow-auto rounded bg-bg p-3 font-mono text-xs leading-snug text-ink/90" aria-label="Preview">
           {a.preview}
         </pre>
@@ -78,7 +155,9 @@ function Card({ a, busy, onApprove, onReject }: { a: Approval; busy: boolean } &
         </button>
         <button
           type="button"
-          onClick={() => onApprove(a.id, a.requires_confirmation ? typed : undefined)}
+          onClick={() =>
+            needsRead ? onApprove(a.id, a.requires_confirmation ? typed : undefined, readIt) : onApprove(a.id, a.requires_confirmation ? typed : undefined)
+          }
           disabled={busy || !ok}
           className="min-h-12 rounded-lg bg-accent text-base font-bold text-bg active:bg-accent-dim disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
         >

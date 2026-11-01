@@ -63,9 +63,9 @@ export function HudStat({ label, value, tone = "accent" }: { label: string; valu
 }
 
 /** The JARVIS mark: two counter-rotating segmented rings around a glowing core. */
-export function ReactorMark({ size = 40, spin = true }: { size?: number; spin?: boolean }) {
+export function ReactorMark({ size = 40, spin = true, active = false }: { size?: number; spin?: boolean; active?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden className="shrink-0 text-accent">
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden className={`shrink-0 text-accent ${active ? "hud-speaking" : ""}`}>
       <g className={spin ? "hud-spin" : ""} style={{ transformOrigin: "24px 24px" }}>
         <circle cx="24" cy="24" r="21" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="10 4" opacity="0.8" />
       </g>

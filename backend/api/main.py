@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,42 +13,65 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from ..core.agent import Agent
+from ..core.conversations import Conversations
+from ..core.feedback import Feedback
 from ..core.approvals import ApprovalService
+from ..core.briefing import Briefing
+from ..core import checkins as checkins_mod, spoken_approval
+from ..brain.service import Brain
+from ..study.service import StudyService, make_tools as study_tools
+from ..study.store import StudyStore
+from ..reminders import service as reminders_service
+from ..tools import whatsapp_read
+from ..brain.store import BrainStore
 from ..core.config import PROJECT_ROOT, VERSION, Settings, load_settings_or_exit
-from ..core.db import init_db
+from ..core.db import connect, init_db
 from ..core.events import EventHub
 from ..core.llm import make_llm
 from ..core.project_builder import ProjectBuilder
 from ..core.project_runtime import Runtime
 from ..core.projects import ProjectStore
 from ..core.logger import ActivityLogger, Redactor
+from ..claude_code import service as claude_service
+from ..claude_code.store import ClaudeStore
 from ..crew import service as crew_service
+from ..gmail import service as gmail_service
 from ..crew.store import CrewStore
 from ..factory import chat_tools as factory_chat_tools
 from ..factory.service import FactoryService
 from ..factory.store import FactoryStore
 from ..memory.store import MemoryStore
 from ..voice.stt import make_transcriber
+from ..voice.greet import speak_on_pc, time_greeting
 from ..voice.wakeword import WakeWordService
 from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, crew as crew_routes, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
+from .routes import activity, approvals, chat, brain as brain_routes, checkins as checkins_routes, mcp_gateway, study as study_routes, reminders as reminders_routes, claude_code as claude_routes, crew as crew_routes, gmail as gmail_routes, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+
+def _open_dashboard(url: str) -> None:
+    import webbrowser
+
+    webbrowser.open(url)
 WS_AUTH_TIMEOUT_SECONDS = 5
 
 
 def create_app(settings: Settings | None = None, llm=None, search_fn=None, frontend_dist: Path | None = None,
                guard: LoginGuard | None = None, transcriber=None, wake_factory=None,
                project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None,
-               env_path: Path | None = None, factory_llm=None, factory_inline: bool = False) -> FastAPI:
+               env_path: Path | None = None, factory_llm=None, factory_inline: bool = False, claude_run_fn=None,
+               claude_open_editor=None, gmail=None, brain_scheduler: bool | None = None, pc_speak=None,
+               open_browser=None, claude_open_vscode=None, study_llm=None, injection_guard=None, tts=None) -> FastAPI:
     if settings is None:  # loaded from .env, so a changed access token is saved back there
         settings = load_settings_or_exit()
         env_path = env_path or PROJECT_ROOT / ".env"
 
     settings.jarvis_workspace.mkdir(parents=True, exist_ok=True)
+    local_ws = {"n": 0}  # dashboards connected from this PC itself (not the phone)
     init_db(settings.jarvis_db_path)
     redactor = Redactor()
     redactor.add_secret(settings.gemini_api_key)
@@ -64,14 +88,25 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         transcriber = make_transcriber(settings)
     wake = None
     if settings.jarvis_wake_word:  # optional and OFF by default; a detection only tells the dashboard to start listening
-        wake = (wake_factory or WakeWordService)(on_wake=lambda: hub.publish({"type": "wake"}), logger=logger,
-                                                 threshold=settings.jarvis_wake_threshold)
+        def on_wake() -> None:
+            # A dashboard open on THIS PC opens voice chat and greets you itself. Otherwise the PC greets you through
+            # its speakers and opens the dashboard. Either way nothing is approved or run.
+            if local_ws["n"] == 0:
+                (pc_speak or speak_on_pc)(f"{time_greeting(settings.jarvis_user_name)} Opening your dashboard.")
+                try:
+                    (open_browser or _open_dashboard)(f"http://127.0.0.1:{settings.jarvis_port}/")
+                except Exception:  # noqa: BLE001
+                    pass
+            hub.publish({"type": "wake"})
+
+        wake = (wake_factory or WakeWordService)(on_wake=on_wake, logger=logger, threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory,
                       extra_roots=tuple(settings.extra_folders),
                       blocked_roots=(PROJECT_ROOT, settings.jarvis_db_path, settings.jarvis_log_dir,
                                      settings.jarvis_db_path.parent / "whatsapp",
                                      settings.jarvis_db_path.parent / "projects",
-                                     settings.jarvis_db_path.parent / "factory"))
+                                     settings.jarvis_db_path.parent / "factory",
+                                     settings.jarvis_workspace / ".jarvis-brain"))  # the brain's own notes
     link = laptop_queue = cloud_link = None
     if settings.is_cloud:
         # v1.5: tools that need the laptop's disk run there. The cloud never drives a browser or watches a microphone,
@@ -150,6 +185,28 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             registry.cloud_tools |= {*crew_service.TOOL_NAMES, crew_service.INTERNAL_START}
     crew.recover()
 
+    # v1.8 Claude Code projects: JARVIS opens the folder in VS Code and runs Claude Code there (laptop only); its
+    # questions and commands come back to the dashboard.
+    claude = None
+    if not settings.is_cloud:
+        claude = claude_service.ClaudeCodeService(ClaudeStore(settings.jarvis_db_path), ctx, approval_service, logger,
+                                                  hub, run_fn=claude_run_fn, open_editor=claude_open_editor,
+                                                  open_claude=claude_open_vscode,
+                                                  model=settings.jarvis_claude_model,
+                                                  max_turns=settings.jarvis_claude_max_turns)
+        for t in claude_service.make_tools(claude):
+            registry.register(t)  # VS Code mode works without the SDK; background mode reports it is missing
+        claude.recover()
+
+    # v1.9 Gmail, read-only: laptop only, sign-in kept in Windows Credential Manager, only masked snippets reach the model.
+    if gmail is None and settings.jarvis_gmail and not settings.is_cloud and gmail_service.keyring_available():
+        gmail = gmail_service.GmailService(logger, redactor)
+    if gmail is not None and not settings.is_cloud:
+        for t in gmail_service.make_tools(gmail):
+            registry.register(t)
+    else:
+        gmail = None
+
     llm_status: dict = {"reachable": None, "last_check": None}
 
     def record_llm(ok: bool) -> None:
@@ -158,6 +215,22 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
     agent = (Agent(llm, registry, ctx, settings.jarvis_db_path, approval_service, status_cb=record_llm)
              if llm else None)
+    conversations = Conversations(settings.jarvis_db_path)  # v1.15 multiple chats
+    feedback = Feedback(settings.jarvis_db_path, logger)  # v1.18 thumbs up/down
+    # v1.18 Prompt Guard 2 on untrusted tool output: the real server only (tests pass their own), needs a Groq key
+    if (injection_guard is None and env_path is not None and settings.jarvis_injection_guard
+            and settings.groq_api_key):
+        from ..security.injection_guard import InjectionGuard
+
+        injection_guard = InjectionGuard(settings.groq_api_key, logger)
+    if tts is None and env_path is not None and settings.groq_api_key:  # v1.18 natural voice (falls back to the browser)
+        from ..voice.tts import OrpheusTTS
+
+        tts = OrpheusTTS(settings.groq_api_key, logger)
+    if agent is not None:
+        agent.conversations = conversations
+        agent.feedback = feedback
+        agent.injection_guard = injection_guard
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -168,6 +241,10 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             cloud_link.start()
         if wake:
             wake.start()
+        if brain is not None and (brain_scheduler if brain_scheduler is not None else env_path is not None):
+            brain.start_scheduler()
+        if env_path is not None:  # the real server (tests call reminders.tick() themselves)
+            reminders.start()
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
                    port=settings.jarvis_port, llm_provider=settings.jarvis_llm_provider, llm_configured=agent is not None,
                    workspace=str(settings.jarvis_workspace))
@@ -180,6 +257,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         if wake:
             wake.stop()
         factory.shutdown()
+        if brain is not None:
+            brain.stop_scheduler()
+        reminders.stop()
         logger.log("shutdown", "JARVIS stopped")
 
     app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan)
@@ -187,11 +267,71 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     app.state.env_path = env_path  # None: the access token cannot be changed from the dashboard
     app.state.logger = logger
     app.state.agent = agent
+    app.state.conversations = conversations
+    app.state.feedback = feedback
+    app.state.injection_guard = injection_guard
+    app.state.tts = tts
     app.state.approvals = approval_service
     app.state.project_store = project_store
     app.state.builder = builder
     app.state.factory = factory
     app.state.crew = crew
+    app.state.claude = claude
+    app.state.gmail = gmail
+    # v1.13 WhatsApp reading (laptop only, through the same linked WhatsApp Web session) and reminders.
+    if whatsapp is not None and not settings.is_cloud:
+        for t in whatsapp_read.make_tools(whatsapp):
+            registry.register(t)
+
+    def reminder_due(r: dict) -> None:
+        text = f"**Reminder:** {r['text']}"
+        try:
+            with connect(settings.jarvis_db_path) as conn:
+                conn.execute("INSERT INTO chat_messages (created_at, role, content) VALUES (?,?,?)",
+                             (datetime.now(timezone.utc).isoformat(), "assistant", text))
+        except Exception:  # noqa: BLE001
+            pass
+        hub.publish({"type": "chat", "role": "assistant", "id": uuid.uuid4().hex, "content": text, "origin": "reminder"})
+        if local_ws["n"] == 0 and not settings.is_cloud:  # nobody is looking at a dashboard here: say it out loud
+            (pc_speak or speak_on_pc)(f"{settings.jarvis_user_name.capitalize()}, a reminder: {r['text']}")
+
+    # v1.16 Study Retrieval: ToC-based document Q&A (laptop only; ingest/delete are approval cards).
+    study = None
+    if not settings.is_cloud:
+        study = StudyService(StudyStore(settings.jarvis_db_path), study_llm if study_llm is not None else llm, logger, ctx,
+                             settings.jarvis_db_path.parent / "study" / "uploads")
+        for t in study_tools(study):
+            registry.register(t)
+
+    # v1.14: approvals by voice/text (code, not the AI), "what's waiting?", and check-ins.
+    spoken_approvals = spoken_approval.SpokenApprovals(approval_service, logger)
+    for t in spoken_approval.make_tools(approval_service):
+        registry.register(t)
+    checkins = checkins_mod.Checkins(settings.jarvis_db_path, logger)
+    for t in checkins_mod.make_tools(checkins):
+        registry.register(t)
+
+    reminders = reminders_service.Reminders(settings.jarvis_db_path, logger, hub, on_due=reminder_due)
+    for t in reminders_service.make_tools(reminders):
+        registry.register(t)
+
+    # v1.11 brain: observe -> propose (never acts), laptop only.
+    brain = None
+    if not settings.is_cloud:
+        brain = Brain(BrainStore(settings.jarvis_db_path), llm, registry, ctx, approval_service, logger, hub,
+                      data_dir=settings.jarvis_db_path.parent / "brain", workspace=settings.jarvis_workspace,
+                      max_iterations=settings.jarvis_brain_max_iterations,
+                      max_tool_calls=settings.jarvis_brain_max_tool_calls,
+                      timeout=settings.jarvis_brain_timeout_seconds, daily_calls=settings.jarvis_brain_daily_calls,
+                      daily_tokens=settings.jarvis_brain_daily_tokens)
+        brain.recover()
+    app.state.brain = brain
+    app.state.reminders = reminders
+    app.state.study = study
+    app.state.spoken_approvals = spoken_approvals
+    app.state.checkins = checkins
+    app.state.briefing = Briefing(settings.jarvis_user_name, approval_service, claude, crew, gmail, logger,
+                                  reminders=reminders)
     app.state.factory_limiter = RateLimiter(120, 60)
     app.state.hub = hub
     app.state.transcriber = transcriber
@@ -244,9 +384,23 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             out["cloud_link"] = cloud_link.status()
         return out
 
+    @app.get("/api/safety/trifecta", dependencies=[Depends(require_auth)])
+    def trifecta_audit():
+        from ..security import trifecta
+
+        return {"tools": trifecta.audit(t.name for t in registry.all() if not t.internal)}
+
+    @app.get("/api/briefing", dependencies=[Depends(require_auth)])
+    def briefing():
+        return app.state.briefing.build()
+
+    app.include_router(mcp_gateway.router, prefix="/api")  # v1.17: its own key + loopback check, not the dashboard token
+
     # Everything else under /api requires auth.
     for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
-              wa_routes.router, factory_routes.router, crew_routes.router):
+              wa_routes.router, factory_routes.router, crew_routes.router,
+              claude_routes.router, gmail_routes.router, brain_routes.router,
+              reminders_routes.router, checkins_routes.router, study_routes.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")
@@ -285,6 +439,9 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             return
         app.state.guard.record_success(ip)
         queue = hub.subscribe()
+        local = is_loopback(ip)
+        if local:
+            local_ws["n"] += 1
 
         async def pump():
             while True:
@@ -300,6 +457,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         finally:
             pump_task.cancel()
             hub.unsubscribe(queue)
+            if local:
+                local_ws["n"] -= 1
 
     if link is not None:
         @app.websocket("/ws/laptop")

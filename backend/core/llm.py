@@ -1,6 +1,7 @@
 """Thin LLM interface so the agent can be tested with a fake client. Gemini and Groq implementations below."""
 from __future__ import annotations
 
+import contextvars
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -54,6 +55,26 @@ class LLMResponse:
 
 class LLMClient(Protocol):
     def generate(self, messages: list[dict], tools: list[dict], system: str) -> LLMResponse: ...
+
+    # v1.16: one prompt in, one JSON object out, shaped by `schema` (the provider's structured-output feature).
+    def generate_json(self, prompt: str, schema: dict, system: str = "") -> dict: ...
+
+
+def _parse_json(text: str) -> dict:
+    """The model's JSON text -> dict. Tolerates a ```json fence; raises LLMError if it isn't a JSON object."""
+    import json
+
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = t.strip("`")
+        t = t[4:] if t.lower().startswith("json") else t
+    try:
+        data = json.loads(t)
+    except ValueError:
+        raise LLMError("The model did not return valid JSON.", 502, retryable=False) from None
+    if not isinstance(data, dict):
+        raise LLMError("The model did not return a JSON object.", 502, retryable=False)
+    return data
 
 
 # Neutral message shapes used by the agent:
@@ -124,6 +145,22 @@ class GeminiClient:
         cand = resp.candidates[0] if resp.candidates else None
         if cand is None or cand.content is None or not cand.content.parts:
             return LLMResponse(text="(Gemini returned no response.)", raw=None)
+        return self._to_response(cand)
+
+    def generate_json(self, prompt: str, schema: dict, system: str = "") -> dict:
+        """Gemini structured output: response_mime_type=application/json + the JSON schema (enums are enforced)."""
+        from google.genai import types
+
+        config = types.GenerateContentConfig(system_instruction=system or None, response_mime_type="application/json",
+                                             response_json_schema=schema)
+        try:
+            resp = self._client.models.generate_content(model=self._model, contents=prompt, config=config)
+        except Exception as e:  # noqa: BLE001
+            raise map_gemini_error(e) from None
+        return _parse_json(resp.text or "")
+
+    @staticmethod
+    def _to_response(cand) -> LLMResponse:
         calls = [ToolCall(p.function_call.name, dict(p.function_call.args or {}))
                  for p in cand.content.parts if p.function_call]
         text = "".join(p.text for p in cand.content.parts if p.text and not getattr(p, "thought", False))
@@ -215,6 +252,10 @@ def from_openai_message(msg: dict) -> LLMResponse:
     return LLMResponse(text=text, calls=calls, raw={"tool_calls": [{"id": tc.get("id")} for tc in msg.get("tool_calls") or []]})
 
 
+# v1.18 adaptive thinking: the agent sets this for one turn ("low" / "medium" / "high"); empty = the configured default
+REASONING_EFFORT: contextvars.ContextVar[str] = contextvars.ContextVar("reasoning_effort", default="")
+
+
 class GroqClient:
     def __init__(self, api_key: str, model: str, base_url: str = GROQ_BASE_URL, transport=None,
                  reasoning_effort: str = "") -> None:
@@ -229,8 +270,9 @@ class GroqClient:
         import httpx
 
         body: dict = {"model": self._model, "messages": to_openai_messages(messages, system)}
-        if self._reasoning_effort and self._model.startswith("openai/gpt-oss"):
-            body["reasoning_effort"] = self._reasoning_effort
+        effort = REASONING_EFFORT.get() or self._reasoning_effort
+        if effort and self._model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = effort
         if tools:
             body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                                "parameters": t["parameters"]}} for t in tools]
@@ -246,6 +288,28 @@ class GroqClient:
         except (ValueError, KeyError, IndexError, TypeError):
             return LLMResponse(text="(The model returned no response.)")
         return from_openai_message(msg)
+
+    def generate_json(self, prompt: str, schema: dict, system: str = "") -> dict:
+        """Groq structured output: response_format json_schema (strict where the model supports it)."""
+        import httpx
+
+        msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+        body: dict = {"model": self._model, "messages": msgs,
+                      "response_format": {"type": "json_schema",
+                                          "json_schema": {"name": "result", "schema": schema, "strict": True}}}
+        if self._reasoning_effort and self._model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = self._reasoning_effort
+        try:
+            r = self._http.post("/chat/completions", json=body)
+        except httpx.HTTPError as e:
+            raise LLMError(f"Could not reach Groq ({type(e).__name__}). Check your connection.", 503) from None
+        if r.status_code != 200:
+            raise map_groq_error(r.status_code, r.text[:2000])
+        try:
+            content = r.json()["choices"][0]["message"].get("content") or ""
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise LLMError("The model returned no response.", 502, retryable=False) from None
+        return _parse_json(content)
 
 
 def make_llm(settings, model: str | None = None) -> LLMClient | None:

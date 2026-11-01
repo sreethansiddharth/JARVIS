@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { clearToken, getToken } from "./lib/api";
+import Brain from "./pages/Brain";
+import Study from "./pages/Study";
+import ClaudeProjects from "./pages/ClaudeProjects";
 import Dashboard from "./pages/Dashboard";
 import Crew from "./pages/Crew";
 import Factory from "./pages/Factory";
@@ -9,7 +12,7 @@ import Settings from "./pages/Settings";
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(() => !!getToken());
-  const [page, setPage] = useState<"dashboard" | "settings" | "projects" | "factory" | "crew">("dashboard");
+  const [page, setPage] = useState<"dashboard" | "settings" | "projects" | "factory" | "crew" | "claude" | "brain" | "study">("dashboard");
 
   const logout = () => {
     clearToken();
@@ -28,12 +31,18 @@ export default function App() {
   if (page === "projects") return <Projects onBack={() => setPage("dashboard")} onLogout={logout} />;
   if (page === "factory") return <Factory onBack={() => setPage("dashboard")} onLogout={logout} />;
   if (page === "crew") return <Crew onBack={() => setPage("dashboard")} onLogout={logout} />;
+  if (page === "study") return <Study onBack={() => setPage("dashboard")} onLogout={logout} />;
+  if (page === "brain") return <Brain onBack={() => setPage("dashboard")} onLogout={logout} />;
+  if (page === "claude") return <ClaudeProjects onBack={() => setPage("dashboard")} onLogout={logout} />;
   return (
     <Dashboard
       onSettings={() => setPage("settings")}
       onProjects={() => setPage("projects")}
       onFactory={() => setPage("factory")}
       onCrew={() => setPage("crew")}
+      onClaude={() => setPage("claude")}
+      onBrain={() => setPage("brain")}
+      onStudy={() => setPage("study")}
       onLogout={logout}
     />
   );

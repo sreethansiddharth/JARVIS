@@ -1,0 +1,4 @@
+# OPTIONAL: only needed for Gmail (read-only). Install into the same virtual environment:
+#   .venv\Scripts\python -m pip install -r requirements-gmail.txt
+# keyring stores the Google sign-in in Windows Credential Manager instead of a file.
+keyring==25.6.0

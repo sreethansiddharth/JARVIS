@@ -157,17 +157,17 @@ def test_chat_records_voice_input_and_rejects_other_values(settings):
     assert '"input": "voice"' in log_text(settings)
 
 
-def test_spoken_approve_does_not_approve_a_pending_action(settings):
+def test_only_unmistakable_spoken_commands_count(settings):
+    """v1.14: saying "approve" approves (in code). Sentences that just mention it, or a bare "yes", do not."""
     with make(settings) as c:
-        r = c.app.state.approvals.propose("create_folder", {"path": "never-approved-by-voice"})
-        for phrase in ("approve", "yes", "approve it please", "go ahead, do it", "Approve action " + r["action_id"]):
-            out = c.post("/api/chat", json={"message": phrase, "input": "voice"}, headers=H)
-            assert out.status_code == 200
-        assert pending_ids(c) == [r["action_id"]]
-        assert not (settings.jarvis_workspace / "never-approved-by-voice").exists()
-        assert "action_approved" not in log_text(settings)
-        assert approve(c, r["action_id"]).status_code == 200  # a tap (API call) still works
-        assert (settings.jarvis_workspace / "never-approved-by-voice").is_dir()
+        r = c.app.state.approvals.propose("create_folder", {"path": "voice-folder"})
+        for phrase in ("yes", "go ahead, do it", "what does approve mean?", "should I approve the folder thing",
+                       "Approve action " + r["action_id"]):
+            assert c.post("/api/chat", json={"message": phrase, "input": "voice"}, headers=H).status_code == 200
+        assert pending_ids(c) == [r["action_id"]] and not (settings.jarvis_workspace / "voice-folder").exists()
+        assert c.post("/api/chat", json={"message": "Yes, approve it.", "input": "voice"}, headers=H).status_code == 200
+        assert pending_ids(c) == [] and (settings.jarvis_workspace / "voice-folder").is_dir()
+        assert "spoken_decision" in log_text(settings)
 
 
 def test_the_model_has_no_way_to_approve_and_is_told_so(settings):
@@ -179,7 +179,7 @@ def test_the_model_has_no_way_to_approve_and_is_told_so(settings):
     with TestClient(create_app(settings, llm=llm)) as c:
         c.post("/api/chat", json={"message": "hi"}, headers=H)
     system = llm.seen[0][2]
-    assert "approves an action" in system and "tap Approve" in system
+    assert "YOU can never approve or reject anything" in system and "tapping Approve" in system
 
 
 # ---------------- wake word ----------------
@@ -289,3 +289,42 @@ def test_enabled_wake_word_only_tells_the_dashboard_to_start_listening(settings)
         assert not (settings.jarvis_workspace / "wake-test").exists()
         assert "action_approved" not in log_text(settings)
     assert svc.stopped is True
+
+
+# ---------------------------------------------------------------- v1.12 wake greeting
+def test_time_greeting():
+    from datetime import datetime
+
+    from backend.voice.greet import time_greeting
+
+    assert time_greeting("Sreethan", datetime(2026, 10, 28, 7)) == "Good morning, Sreethan."
+    assert time_greeting("Sreethan", datetime(2026, 10, 28, 13)) == "Good afternoon, Sreethan."
+    assert time_greeting("Sreethan", datetime(2026, 10, 28, 20)) == "Good evening, Sreethan."
+    assert time_greeting("Sreethan", datetime(2026, 10, 28, 1)) == "Still up, Sreethan? I'm here."
+
+
+def test_wake_without_a_local_dashboard_greets_on_the_pc(settings):
+    from fastapi.testclient import TestClient
+
+    from backend.api.main import create_app
+
+    holder, spoken, opened = {}, [], []
+
+    class FakeWake:
+        def __init__(self, on_wake, **kw):
+            holder["fire"] = on_wake
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def status(self):
+            return {"enabled": True, "running": True, "error": None}
+
+    settings.jarvis_wake_word = True
+    with TestClient(create_app(settings, wake_factory=FakeWake, pc_speak=spoken.append, open_browser=opened.append)):
+        holder["fire"]()
+    assert len(spoken) == 1 and spoken[0].endswith("Opening your dashboard.") and ", sir" in spoken[0]
+    assert opened == ["http://127.0.0.1:5000/"]

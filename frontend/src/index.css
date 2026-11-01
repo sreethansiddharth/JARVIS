@@ -246,3 +246,15 @@ button:disabled {
     border: 1px solid CanvasText;
   }
 }
+
+/* v1.10: the reactor glows and pulses while JARVIS is speaking */
+@keyframes hud-speak {
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 2px var(--color-accent)); }
+  50% { transform: scale(1.12); filter: drop-shadow(0 0 10px var(--color-accent)); }
+}
+.hud-speaking {
+  animation: hud-speak 0.9s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-speaking { animation: none; filter: drop-shadow(0 0 8px var(--color-accent)); }
+}

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
-import ChatPanel from "../src/components/ChatPanel";
+import ChatPanel, { timeGreeting } from "../src/components/ChatPanel";
 import VoiceButton, { type VoiceDeps } from "../src/components/VoiceButton";
 import { setToken } from "../src/lib/api";
 import {
@@ -11,11 +11,19 @@ import {
   explainUnavailable,
   friendlyMicError,
   friendlyRecognitionError,
+  jarvisVoice,
+  listVoices,
   loadPrefs,
+  onSpeaking,
   pickRecorderMime,
   savePrefs,
+  cancelSpeech,
+  createSilenceDetector,
+  DEFAULT_PREFS,
   speak,
   speakableText,
+  speakAndWait,
+  speechChunks,
   type Caps,
   type ListenerHandlers,
 } from "../src/lib/voice";
@@ -82,15 +90,20 @@ describe("detectCaps", () => {
 
 describe("prefs", () => {
   it("default to read-aloud OFF, wake word OFF, auto input, auto-send on", () => {
-    expect(loadPrefs()).toEqual({ voiceInput: "auto", speakReplies: false, autoSend: true, wake: false });
+    expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(DEFAULT_PREFS).toMatchObject({ voiceInput: "auto", speakReplies: false, autoSend: true, wake: false, briefing: true, alerts: true });
   });
   it("persist and survive corrupt or hostile storage", () => {
-    savePrefs({ voiceInput: "server", speakReplies: true, autoSend: false, wake: true });
-    expect(loadPrefs()).toEqual({ voiceInput: "server", speakReplies: true, autoSend: false, wake: true });
+    const p = { ...DEFAULT_PREFS, voiceInput: "server" as const, speakReplies: true, autoSend: false, wake: true, voiceName: "Samantha", rate: 1.2,
+      pitch: 0.9, briefing: false, alerts: false };
+    savePrefs(p);
+    expect(loadPrefs()).toEqual(p);
+    savePrefs({ ...p, rate: 99, pitch: -3 });
+    expect(loadPrefs()).toMatchObject({ rate: 1.4, pitch: 0.7 }); // clamped
     localStorage.setItem("jarvis_prefs", "{not json");
     expect(loadPrefs().speakReplies).toBe(false);
-    localStorage.setItem("jarvis_prefs", JSON.stringify({ voiceInput: "evil", speakReplies: "yes", wake: 1 }));
-    expect(loadPrefs()).toEqual({ voiceInput: "auto", speakReplies: false, autoSend: true, wake: false });
+    localStorage.setItem("jarvis_prefs", JSON.stringify({ voiceInput: "evil", speakReplies: "yes", wake: 1, voiceName: 5, briefing: "no" }));
+    expect(loadPrefs()).toEqual(DEFAULT_PREFS);
   });
 });
 
@@ -370,5 +383,203 @@ describe("ChatPanel voice flow", () => {
     render(<ChatPanel messages={[]} loading={false} error={null} onSend={onSend} voiceDeps={makeDeps().deps} />);
     await userEvent.type(screen.getByLabelText("Message"), "hello{enter}");
     expect(onSend).toHaveBeenCalledExactlyOnceWith("hello");
+  });
+});
+
+// ---------------- voice chat (v1.8): talk, hear the answer, talk again ----------------
+describe("voice chat helpers", () => {
+  it("splits long replies into sentence-sized pieces", () => {
+    expect(speechChunks("Hi. How are you? Fine!", 220)).toEqual(["Hi. How are you? Fine!"]);
+    const long = Array.from({ length: 30 }, (_, i) => `Sentence number ${i}.`).join(" ");
+    const parts = speechChunks(long, 100);
+    expect(parts.length).toBeGreaterThan(3);
+    expect(parts.every((p) => p.length <= 100)).toBe(true);
+    expect(parts.join(" ")).toBe(long);
+    expect(speechChunks("x".repeat(250), 100).map((p) => p.length)).toEqual([100, 100, 50]);
+  });
+
+  it("detects the end of speech, and silence with no speech at all", () => {
+    const d = createSilenceDetector(100, 1300, 8000);
+    const feed = (rms: number, n: number) => {
+      let r = null;
+      for (let i = 0; i < n && !r; i++) r = d.push(rms);
+      return r;
+    };
+    expect(feed(0.002, 4)).toBeNull(); // learning the room
+    expect(feed(0.1, 5)).toBeNull(); // talking
+    expect(d.heard).toBe(true);
+    expect(feed(0.002, 12)).toBeNull(); // a short pause is not the end
+    expect(feed(0.1, 3)).toBeNull();
+    expect(feed(0.002, 13)).toBe("speech-ended");
+    const quiet = createSilenceDetector(100, 1300, 8000);
+    let r = null;
+    for (let i = 0; i < 100 && !r; i++) r = quiet.push(0.002);
+    expect(r).toBe("no-speech");
+  });
+
+  it("speakAndWait resolves after the last piece finishes, and stops when cancelled", async () => {
+    const spoken: string[] = [];
+    class Utt {
+      text: string;
+      lang = "";
+      onend: (() => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    const synth = { cancel: vi.fn(), speak: vi.fn((u: Utt) => { spoken.push(u.text); setTimeout(() => u.onend?.(), 0); }) };
+    const w = { navigator: { language: "en-IN" }, speechSynthesis: synth, SpeechSynthesisUtterance: Utt, isSecureContext: true } as unknown as Window & typeof globalThis;
+    const long = Array.from({ length: 20 }, (_, i) => `This is sentence ${i}.`).join(" ");
+    await expect(speakAndWait(long, w)).resolves.toBe(true);
+    expect(spoken.length).toBeGreaterThan(1);
+    expect(spoken.join(" ")).toBe(long);
+    spoken.length = 0;
+    const p = speakAndWait(long, w);
+    cancelSpeech(w);
+    await expect(p).resolves.toBe(false);
+    expect(spoken.length).toBe(1); // nothing more after the cancel
+  });
+});
+
+describe("ChatPanel voice chat", () => {
+  const stubSpeech = () => {
+    const spoken: string[] = [];
+    class Utt {
+      text: string;
+      lang = "";
+      volume = 1;
+      onend: (() => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    vi.stubGlobal("SpeechSynthesisUtterance", Utt);
+    vi.stubGlobal("speechSynthesis", { cancel: vi.fn(), speak: vi.fn((u: Utt) => { if (u.text) spoken.push(u.text); setTimeout(() => u.onend?.(), 0); }) });
+    return spoken;
+  };
+  const setup = (reply: string | null = "It is sunny today.") => {
+    const spoken = stubSpeech();
+    const onSend = vi.fn(async () => reply);
+    const { deps, listener, handlers } = makeDeps();
+    render(<ChatPanel messages={[]} loading={false} error={null} onSend={onSend} voiceDeps={deps} />);
+    const say = (t: string) => act(() => { handlers().onResult(t); handlers().onEnd(); });
+    const silence = () => act(() => handlers().onEnd());
+    return { spoken, onSend, listener, say, silence };
+  };
+
+  it("listens, sends as a conversation turn, speaks the reply, then listens again", async () => {
+    const { spoken, onSend, listener, say } = setup();
+    await userEvent.click(await screen.findByRole("button", { name: "Start voice chat" }));
+    await waitFor(() => expect(listener.start).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Voice chat: Listening/)).toBeInTheDocument();
+    say("what is the weather like");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("what is the weather like", "conversation");
+    await waitFor(() => expect(spoken.slice(1)).toEqual(["It is sunny today."]));
+    expect(spoken[0]).toMatch(/^(Good (morning|afternoon|evening)\.|Still up\?) /); // it greets you for the time of day
+    await waitFor(() => expect(listener.start).toHaveBeenCalledTimes(2)); // two-way: listening again
+    say("stop");
+    expect(onSend).toHaveBeenCalledTimes(1); // "stop" ends voice chat instead of being sent
+    expect(screen.getByText("Voice chat ended.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start voice chat" })).toBeInTheDocument();
+  });
+
+  it("pauses after hearing nothing twice", async () => {
+    const { listener, silence, onSend } = setup();
+    await userEvent.click(await screen.findByRole("button", { name: "Start voice chat" }));
+    await waitFor(() => expect(listener.start).toHaveBeenCalledTimes(1));
+    silence();
+    await waitFor(() => expect(listener.start).toHaveBeenCalledTimes(2));
+    silence();
+    expect(await screen.findByText(/Voice chat paused/)).toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("stops when the message fails", async () => {
+    const { listener, say } = setup(null);
+    await userEvent.click(await screen.findByRole("button", { name: "Start voice chat" }));
+    await waitFor(() => expect(listener.start).toHaveBeenCalledTimes(1));
+    say("hello");
+    expect(await screen.findByText(/Voice chat stopped/)).toBeInTheDocument();
+    expect(listener.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("persona voice", () => {
+  it("uses the chosen voice, speed and pitch, and reports speaking", async () => {
+    const said: { text: string; rate: number; pitch: number; voice?: { name: string } }[] = [];
+    class Utt {
+      text: string;
+      rate = 1;
+      pitch = 1;
+      lang = "";
+      voice?: { name: string };
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    const voices = [{ name: "Samantha", lang: "en-US" }, { name: "Rishi", lang: "en-IN" }];
+    const synth = { cancel: vi.fn(), getVoices: () => voices, speak: vi.fn((u: Utt) => { said.push(u); setTimeout(() => u.onend?.(), 0); }) };
+    const w = { navigator: { language: "en-IN" }, speechSynthesis: synth, SpeechSynthesisUtterance: Utt, isSecureContext: true } as unknown as Window & typeof globalThis;
+    savePrefs({ ...loadPrefs(), voiceName: "Rishi", rate: 1.2, pitch: 0.9 });
+    expect(listVoices(w).map((v) => v.name)).toEqual(["Samantha", "Rishi"]);
+    const states: boolean[] = [];
+    const off = onSpeaking((s) => states.push(s));
+    await speakAndWait("Hello Sreethan.", w);
+    off();
+    expect(said[0]).toMatchObject({ text: "Hello Sreethan.", rate: 1.2, pitch: 0.9, lang: "en-IN" });
+    expect(said[0].voice?.name).toBe("Rishi");
+    expect(states).toEqual([true, false]);
+  });
+});
+
+describe("time-of-day greeting", () => {
+  it("greets by the hour and name", () => {
+    const at = (h: number) => new Date(2026, 9, 28, h, 0);
+    expect(timeGreeting("Sreethan", at(8), 0)).toBe("Good morning, Sreethan. What can I do for you?");
+    expect(timeGreeting("Sreethan", at(14), 0)).toBe("Good afternoon, Sreethan. What can I do for you?");
+    expect(timeGreeting("Sreethan", at(19), 0.99)).toBe("Good evening, Sreethan. Ready when you are.");
+    expect(timeGreeting("Sreethan", at(2), 0)).toBe("Still up, Sreethan? What can I do for you?");
+    expect(timeGreeting("", at(9), 0)).toBe("Good morning. What can I do for you?");
+  });
+});
+
+describe("default JARVIS voice", () => {
+  it("prefers a British male voice, then any British voice, else the device default", () => {
+    const v = (name: string, lang: string) => ({ name, lang });
+    expect(jarvisVoice([v("Samantha", "en-US"), v("Daniel", "en-GB"), v("Karen", "en-AU")])?.name).toBe("Daniel");
+    expect(jarvisVoice([v("Google US English", "en-US"), v("Google UK English Female", "en-GB"), v("Google UK English Male", "en-GB")])?.name).toBe(
+      "Google UK English Male",
+    );
+    expect(jarvisVoice([v("Microsoft Hazel Desktop", "en-GB"), v("Microsoft David", "en-US")])?.name).toBe("Microsoft Hazel Desktop");
+    expect(jarvisVoice([v("Microsoft David", "en-US")])).toBeUndefined();
+  });
+});
+
+describe("clean mic (v1.17)", () => {
+  it("marks text heard while JARVIS was speaking", async () => {
+    const onTranscript = vi.fn();
+    const { deps, handlers } = makeDeps();
+    render(<VoiceButton onTranscript={onTranscript} deps={deps} />);
+    await userEvent.click(screen.getByRole("button", { name: "Tap to speak" }));
+    const spoken: string[] = [];
+    class Utt {
+      text: string;
+      onend: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    vi.stubGlobal("SpeechSynthesisUtterance", Utt);
+    vi.stubGlobal("speechSynthesis", { cancel: vi.fn(), speak: (u: Utt) => spoken.push(u.text) });
+    act(() => {
+      speak("Good evening, sir."); // JARVIS talks while the mic is open
+      handlers().onResult("approve");
+      handlers().onEnd();
+    });
+    expect(onTranscript).toHaveBeenCalledWith("approve", true);
   });
 });

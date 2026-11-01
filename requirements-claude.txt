@@ -1,0 +1,5 @@
+# OPTIONAL: only needed for Claude Code projects (the Claude page / "build it with Claude" in chat).
+# Install into the same virtual environment:  .venv\Scripts\python -m pip install -r requirements-claude.txt
+# The SDK ships its own Claude Code program and uses the Claude account you are signed in with on this PC
+# (the VS Code extension's sign-in counts). No API key is needed.
+claude-agent-sdk==0.2.174

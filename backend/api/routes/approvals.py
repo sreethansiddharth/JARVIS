@@ -11,6 +11,7 @@ router = APIRouter()
 
 class ApproveIn(BaseModel):
     confirm_name: str | None = Field(default=None, max_length=300)
+    confirm_content: bool = False  # v1.11 brain: "I've read the exact content" (needed for some brain proposals)
 
 
 class BatchIn(BaseModel):
@@ -36,13 +37,15 @@ def _tell_model(request: Request, records: list[dict]) -> dict:
     """Report the decision to the model; broadcast its reply. Returns the fields added to the HTTP response."""
     agent = request.app.state.agent
     records = [r for r in records if not r.get("project_id")]  # Project Builder agents wait for these themselves
-    reply = agent.notify_decision(records) if (agent and records) else None
-    if not reply:
-        return {"assistant_reply": None, "assistant_reply_id": None}
-    reply_id = uuid.uuid4().hex
-    request.app.state.hub.publish({"type": "chat", "role": "assistant", "id": reply_id, "content": reply,
-                                   "origin": "approval"})
-    return {"assistant_reply": reply, "assistant_reply_id": reply_id}
+    replies = agent.notify_decisions(records) if (agent and records) else []
+    first = {"assistant_reply": None, "assistant_reply_id": None, "assistant_conversation_id": None}
+    for cid, reply in replies:  # each chat hears about its own cards
+        reply_id = uuid.uuid4().hex
+        request.app.state.hub.publish({"type": "chat", "role": "assistant", "id": reply_id, "content": reply,
+                                       "origin": "approval", "conversation_id": cid})
+        if first["assistant_reply"] is None:
+            first = {"assistant_reply": reply, "assistant_reply_id": reply_id, "assistant_conversation_id": cid}
+    return first
 
 
 @router.get("/approvals")
@@ -63,7 +66,8 @@ def get_approval(action_id: str, request: Request):
 
 @router.post("/approvals/{action_id}/approve", dependencies=[Depends(approvals_rate_limit)])
 def approve(action_id: str, request: Request, body: ApproveIn | None = None):
-    record = _decide(request, _svc(request).approve, action_id, body.confirm_name if body else None)
+    record = _decide(request, _svc(request).approve, action_id, body.confirm_name if body else None,
+                     bool(body and body.confirm_content))
     return {"approval": record, **_tell_model(request, [record])}
 
 

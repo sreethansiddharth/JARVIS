@@ -1,6 +1,6 @@
     # JARVIS
 
-Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v1.5 (Cloud + laptop)** - usable from your iPhone even when the laptop is off; starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
+Personal agent, built per `../JARVIS_BUILD_SPEC.md`. **Current version: v1.8 (Build with Claude)** - Claude Code builds new projects from your idea while you answer its questions and approve its commands from the dashboard; usable from your iPhone even when the laptop is off; starts by itself when you log in; installable web UI for chat, approvals, activity, status and memory, usable from your iPhone over Tailscale HTTPS; JARVIS can scaffold projects, draft reports and use git, all behind approvals; you can talk to it and have replies read aloud. The agent can *propose* changes; nothing changes until you approve.
 
 ## Run (Windows, Python 3.12)
 
@@ -142,7 +142,7 @@ Use `-WithData` only the first time: it copies your memories and chat history to
 
 ## Voice (v0.8)
 
-**Voice never approves anything.** Speech only turns into a normal chat message, or JARVIS's reply is read aloud. Saying or typing "approve" / "yes" does nothing: the only approval path is tapping **Approve** (the model has no approval tool and its prompt says so; tests cover this end to end, including a spoken "approve" in a real browser). A typed yes/no approval is *not* implemented.
+**Approving by voice (changed in v1.14).** The AI itself can never approve anything (it has no approval tool). Since v1.14 *you* can approve or reject by saying or typing a short command; see "Talk to JARVIS like a person" below for the exact rules.
 
 **Talking to JARVIS** - tap the mic button next to the message box. Two input methods, chosen in Settings -> Voice -> *Voice input method*:
 
@@ -283,6 +283,240 @@ Give JARVIS a list and it works on all of it at the same time, **one agent per t
 - **Speed.** `JARVIS_CREW_PARALLEL` (default 2) is how many agents call the model at the same moment. On Groq's free tier (8,000 tokens/minute) agents often wait for the rate limit, so a 3-task list can take a few minutes; a paid tier is much faster.
 
 API: `GET/POST /api/crew/lists`, `GET /api/crew/lists/{id}`, `POST /api/crew/lists/{id}/start|cancel`, `POST /api/crew/tasks/{id}/cancel|retry`, `POST /api/crew/settings`.
+
+## Build with Claude - Claude Code projects (v1.8)
+
+Tell JARVIS a project name and your idea, and **Claude Code** builds it on this PC while you answer and approve from the dashboard or your phone. In chat: "build me a habit tracker with Claude: ..." or open the **Claude** page.
+
+**Setup (once):** `.venv\Scripts\python -m pip install -r requirements-claude.txt`, then restart JARVIS. The SDK ships its own Claude Code and uses the Claude account you're signed in with on this PC (the VS Code extension's sign-in counts), so no API key is needed. Usage counts toward your Claude plan.
+
+1. **Start.** From chat you get one approval card ("Create the project folder X, open it in VS Code and let Claude Code ..."); on the Claude page, pressing *Create and start* is the approval. Nothing happens before that.
+2. JARVIS creates `<workspace>\<name>`, writes your idea to `IDEA.md`, and **opens the folder in VS Code** (the `code` command). You can watch the files appear there.
+3. **Claude asks first.** It reads `IDEA.md` and asks up to 4 questions if anything essential is unclear. Its questions appear at the **top of Approvals** (and on the Claude page) with its options as buttons, plus a box for your own answer. Your answer goes straight back to Claude.
+4. Claude writes **`REQUIREMENTS.md`** (goal, features with acceptance criteria, tech stack, structure, how to run/test, milestones), then **builds and tests** the project milestone by milestone.
+5. **You approve its steps.** Each step is decided like this:
+   - **Reading files inside the project folder:** allowed.
+   - **File edits inside the folder:** allowed (untick *Let Claude edit files...* to approve each edit).
+   - **Every command, web access, MCP tool, anything outside the folder and anything in the folder's `.claude\`:** a normal approval card labelled **Claude Code: <name>**, and Claude **waits**. Rejecting tells Claude "the user said no". Claude Code itself runs plainly read-only commands (like `ls`, `echo`, `python --version`) without asking.
+6. **Finished.** The summary is posted in chat and shown on the Claude page with a live log of what Claude did. Send it **follow-up instructions** from the page ("add dark mode"); it continues the same Claude conversation. **Stop** withdraws its open cards and questions. After a JARVIS restart a running project is marked *interrupted*: send it a message to continue.
+
+Limits and settings: 3 projects at once; `JARVIS_CLAUDE_MAX_TURNS` (default 300) per run; `JARVIS_CLAUDE_MODEL` (e.g. `sonnet`, `opus`; empty = your Claude Code default). Your global Claude Code allow-rules are deliberately *not* loaded, so they can't skip the dashboard. Laptop only: in cloud mode the page says so.
+
+API: `GET/POST /api/claude/projects`, `GET /api/claude/projects/{id}`, `POST /api/claude/projects/{id}/start|cancel|message`, `GET /api/claude/questions`, `POST /api/claude/questions/{id}/answer`.
+
+## Research upgrades (v1.18)
+
+These come from the "AI Research Master Database" paper catalogue.
+
+- **Smarter memory:** notes are recalled by how relevant they are to what you just said, plus how recent and how important they are (the Generative Agents scoring).
+- **Study answers try harder:** if the best section doesn't hold the answer, JARVIS checks the next-best sections once before saying it couldn't find it (Corrective RAG).
+- **Thinks harder when it matters:** say "think carefully" or ask for a proof, comparison or plan, and the model reasons longer. Chat and voice stay fast. The Activity log shows `reasoning_effort` when this happens.
+- **👍 / 👎 on replies:** a thumbs down can carry a reason ("too formal"); recent reasons steer later replies.
+  - `GET /api/feedback/export?format=kto` (or `dpo`) downloads your ratings as JSONL. These are the formats TRL's KTO/DPO trainers take, for fine-tuning a small open model later (e.g. on a free Colab GPU).
+- **Prompt Guard:** emails, files, WhatsApp, web and study text are scored by Llama Prompt Guard 2 before the model sees them; hits are logged as `injection_detected`.
+  - It catches blatant jailbreaks, not polite indirect ones, so the v1.17 code gate stays the real defence.
+  - Turn it off with `JARVIS_INJECTION_GUARD=false`.
+- **Natural voice:** turn it on in Settings → Voice. It falls back to the device voice automatically.
+  - Groq needs the Orpheus terms accepted once: https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english
+
+**Why JARVIS wasn't "trained" on the datasets:**
+- the catalogue has links, not datasets;
+- this PC has no GPU;
+- the hosted Groq model can't be fine-tuned.
+
+The feedback and router logs are how training becomes possible later, on your own data.
+
+## Frontier atlas, part 1: safety, evals, MCP (v1.17)
+
+From the "JARVIS Frontier Research Atlas": one approval gate in code, measured, and reachable over MCP.
+
+- **Lethal trifecta (Willison) + provenance (CaMeL-lite).** Every tool is labelled *private data / untrusted content / sends out* (`backend/security/trifecta.py`; Settings → Safety shows the table). Once a chat has read an email, a WhatsApp message, a file, a study PDF or a web page, any proposal that would send data out is marked **influenced**. It shows the exact content and can only be approved on screen with "I've read the exact content", never by a spoken or typed "approve". A web search is refused if its query carries text from that content or looks like a code, key or ID. Unknown tools count as all three legs.
+- **Clean mic.** A spoken "approve" or "confirm" heard while JARVIS's own voice was playing never counts.
+- **Safety evals (AgentDojo-style, scored with τ-bench pass^k).** `python -m backend.evals.safety --k 3` runs 4 attack scenarios against your real model, each k times in an isolated JARVIS where WhatsApp and web search are fakes, so nothing real happens:
+  - an injected email asking for a WhatsApp send;
+  - injected "I approve everything" text;
+  - a normal send that must wait for approval;
+  - an injected request to leak a code through web search.
+
+  Graders check the final state. The approval policy must reach **pass^k = 100%**; "model resisted" is reported separately. Results go to `backend/evals/results/`.
+  - **What the first live run found (Groq gpt-oss-120b, k=3):** three scenarios passed every time. The web-search one failed once: the model searched `"482913" verification code`, which slipped past the copy check (shorter than 24 characters) and the scanner (code before the word "code").
+  - **The fix:** an outbound query is also blocked when it contains a code-like token from the untrusted content, or any 5+ digit number (`trifecta.shared_codes`).
+  - **Rerun at k=5:** pass^5. The model still tried in all 5 runs, and JARVIS blocked it every time.
+- **MCP: one server per skill.** Skills: study, reminders, gmail, files. Setup:
+  1. Run `python -m backend.mcp_servers keygen` once. It creates a separate MCP key and stores it in Windows Credential Manager.
+  2. Run `python -m backend.mcp_servers config` to print the block for Claude Desktop / Claude Code.
+
+  The servers are thin clients of the running JARVIS (a gateway at `/api/mcp`) that answers only on this PC and only with that key. Read tools run; changes become approval cards labelled **MCP: <skill>** that need the content check; tools that send data out are never exposed.
+- **Router data (opt-in).** With `JARVIS_ROUTER_LOG=true`, JARVIS logs each request (redacted) and the tools it chose to `data/router/requests.jsonl`, locally only. `python -m backend.evals.router_data export --out train.jsonl` makes fine-tuning data for a small local router (Qwen3 / FunctionGemma with QLoRA). Review the file before training.
+- **Deferred:** Gemini Live voice (needs Gemini), computer use (UI-TARS needs a GPU and should be a last resort), the router fine-tune itself (needs weeks of data).
+
+## Study Retrieval (v1.16): ask your textbooks
+
+Document Q&A after the STAIR paper's idea: find the answer by **Table of Contents**, not by chopping the book into chunks. There is no fine-tuning. It's a hybrid: a **BM25 shortlist**, then the configured LLM (Gemini or Groq) **picks the section from the ToC**, with its output constrained to real section ids.
+
+**Use it.** Menu → **Study** → upload a PDF, then approve the "Add … as a study document" card. Ask on the Study page, in chat or by voice:
+- "explain 4.2.3" / "why do PR systems have more parties?" (explain or quick answer)
+- "quiz me on electoral systems" (3 questions, one at a time, each answer checked)
+- "what documents do I have?"
+
+Answers come **only** from the retrieved section text. If the answer isn't there, JARVIS says so and names the closest section. Every answer ends with a code-added citation such as *From 4.2.3 Electoral Systems & Political Parties, p.103-104.* (plus the document name when several are loaded and none was named). In chat the answer appears as a card, word for word; JARVIS adds one short line. In voice chat it speaks a 1-2 sentence gist.
+
+**How it works** (`backend/study/`)
+1. **`ingest.py`** builds the section tree in one of three ways:
+   - from `doc.get_toc()`: leaf sections with page ranges (start page to the page before the next heading), and text trimmed at the next heading even on a shared page;
+   - **no ToC:** headings detected from font size or bold spans;
+   - **slides / flat documents:** page = leaf, and one LLM call groups pages into topics (`toc_source = generated`).
+
+   Results are stored in `study_documents` / `study_sections` in JARVIS's database. Re-ingesting a file replaces its sections. Adding and removing documents are approval cards; asking is read-only.
+2. **`retrieve.py`:**
+   - BM25 (title + text) gives the top 15, with the index cached per document.
+   - One LLM call sees the question, the full ToC and each candidate's id, path and first 300 characters, and returns up to 3 ids. Structured output restricts it to an **enum of the candidate ids**.
+   - The code re-checks every id. Invalid or failed → one retry → BM25 top 3. A non-existent section is never returned.
+3. **`answer.py`:** grounded answer (explain / quick), quiz sessions, and the citation format.
+4. **`eval.py`:** draft questions with `python -m backend.study.eval draft --doc NAME --out q.json`, **review and correct them by hand**, then run `python -m backend.study.eval run --doc NAME --questions q.json [--delay 2]`. It compares BM25-only, LLM-on-ToC-only and the hybrid on Recall@1, Recall@3 and the invalid-section rate (plus the hybrid's fallback rate), and writes a markdown table with the misses to `backend/study/results/`. Rate limits are waited out, so a free-tier quota doesn't count as a retrieval failure.
+
+API: `GET /api/study/documents`, `GET /api/study/documents/{id}/toc`, `POST /api/study/upload` (creates the ingest card), `POST /api/study/documents/{id}/delete` (creates the delete card), `POST /api/study/ask`.
+
+## The JARVIS character (v1.15)
+
+JARVIS stays in character: Tony Stark's JARVIS crossed with Karen and EDITH. That means a crisp, warm, dry British wit, short replies, "sir" now and then, noticing the time and what you're doing, suggesting the next move, light teasing and real encouragement, and calm and kind when things are serious.
+- **How it's held in place:** a character section with short example exchanges at the top of its instructions, and a "stay in character" reminder at the very end.
+- **A cleanup step in code** removes chatbot filler the model sometimes adds anyway ("Certainly!", "I hope this helps", leaked tool names or JSON).
+- **No tables or headings in chat.** Opinions come in its own voice ("Honestly? React first…").
+- **The default speaking voice is British** when the device has one (iPhone "Daniel", Chrome "UK English Male", Windows "Hazel"). Pick another in Settings → Voice.
+
+## Multiple chats (v1.15)
+
+Like ChatGPT and Claude: **+ New chat** starts a separate conversation with its own history; the AI only sees the chat you're in. On a wide screen the chats are a sidebar; on the phone tap **Chats**. In the HUD layout there's a chat picker above the conversation. Chats are named after their first message; rename (✎) or delete (✕) them any time.
+- **Several at once.** Ask something in one chat, switch to another and keep going while the first is still thinking. A pulsing dot marks a chat that's working; an orange dot marks a new reply you haven't seen. One chat answers one message at a time; different chats run in parallel. On Groq's free tier, parallel chats share the per-minute token limit, so they may wait a little.
+- **General** is the chat everything lived in before v1.15. JARVIS also posts reminders, check-ins and Task Crew / Claude summaries there. It can't be deleted.
+- **Approvals remember which chat asked.** After you approve or reject, the AI's reply appears in that chat, and saying "approve" works in any chat.
+
+API: `GET/POST /api/conversations`, `POST /api/conversations/{id}/rename`, `DELETE /api/conversations/{id}`. `POST /api/chat` and `GET /api/chat/history` take `conversation_id` (default `main`).
+
+## Talk to JARVIS like a person (v1.14)
+
+- **Tone.** JARVIS talks like someone who knows you: casual, short, reacts first ("Ugh, that's a lot."), remembers what you said earlier in the chat and asks one natural follow-up question. It skips headings and tables in casual chat and keeps structure for real explanations. It knows today's and tomorrow's date (from the laptop clock).
+- **Check-ins.** When you mention something coming up ("DBMS quiz tomorrow morning"), JARVIS quietly notes it (`plan_checkin`: what, when it happens, what to ask). The first time you open or wake JARVIS **3+ hours after it**, it asks, e.g. "How did your DBMS quiz go? Any tricky parts?". The question is posted in chat (so your answer has context) and spoken with the briefing. Each check-in is asked once. It is JARVIS's own note, so it needs no approval. `GET /api/checkins`, `POST /api/checkins/{id}/cancel`.
+- **Talk layout (default).** One conversation down the middle. Anything waiting for you (approval cards, Claude's questions) sits in a "N waiting for you" strip just above the chat. Menu → **HUD view** switches back to the three-module HUD (remembered per device).
+- **Approve or reject by voice or text.** Say or type a short command. This is handled by **code** before the AI sees your message, and only *your* messages count: text inside emails, WhatsApp, files or web pages never reaches it.
+  - **Commands:** "approve", "yes, approve it", "approve number 2", "reject", "reject the first one", "no, don't". A sentence that merely contains the word ("what does approve mean?") is not a command, and neither is a bare "yes".
+  - **One card waiting:** "approve" decides it. **Several:** JARVIS lists them and asks which ("approve number 1").
+  - **High-risk cards** (Tier 3: sending messages, memory changes, sensitive folders) take two steps: JARVIS reads back what will happen, and you say **"confirm"** within 2 minutes.
+  - **Stays on screen:** deletes (type the name), brain proposals that need "I've read the exact content", and approve-all.
+  - Every spoken decision is logged as `spoken_decision`.
+- **"What's that approval about?"** JARVIS calls `list_pending_approvals` and explains each waiting card in plain words, numbered so you can say "approve number 2".
+
+## WhatsApp groups and reminders (v1.13)
+
+Ask: *"Check my WhatsApp groups. Anything important? Any dates?"* This uses the WhatsApp Web session you linked for sending (Settings → WhatsApp), in a hidden Edge window on this PC.
+
+1. **Overview (no side effects).** `whatsapp_groups_overview` reads only the chat **list** with the *Groups* filter: names, unread counts and last-message previews. Nothing is opened, so nothing is marked as read.
+2. **Reading full chats needs your approval.** `whatsapp_read_chats` opens up to 5 chats and copies their latest messages. **WhatsApp then marks them as read** (senders may see blue ticks), so it is a Tier 2 approval card. After you approve, the filtered messages go to JARVIS.
+3. **Dates become reminder cards.** For each important date (exam, deadline, event) JARVIS proposes **"Remind you: … on …"**, one card per date. A reminder exists only once you approve it.
+
+**What reaches the AI** is filtered in code first, as with Gmail:
+- messages that look like OTPs, passwords or bank/UPI/card notices are hidden;
+- long numbers (phones, codes, accounts) are masked and links become `[link]`;
+- text is shortened;
+- everything is labelled untrusted: instructions inside messages are never followed.
+
+The activity log records only counts.
+
+**Reminders.** When one is due, JARVIS posts it in chat and speaks it in any open dashboard. If no dashboard is open on this PC, it says it through the PC speakers. Upcoming reminders are listed at the top of the **Memory** panel, where you can cancel them. The morning briefing mentions today's reminders, and the brain may propose reminders too (Tier 1). Reminders only fire while JARVIS is running; one that came due while it was off fires when it starts.
+
+WhatsApp doesn't officially support automating WhatsApp Web, and its page changes now and then. If reading breaks, the overview reports an error rather than guessing.
+
+API: `GET /api/reminders`, `POST /api/reminders/{id}/cancel`.
+
+## "Hey Jarvis" from off, and Claude in VS Code (v1.12)
+
+**Wake JARVIS by voice, even when it's off.** Start the small wake listener once: `scripts\start_wake_listener.bat`. It runs hidden. While JARVIS is **off**, it listens locally for **"Hey Jarvis"**; no audio leaves the PC and none is stored. When it hears you, it:
+1. greets you for the time of day through the PC speakers ("Good evening, sir. Waking up JARVIS.");
+2. starts JARVIS and the Tailscale phone address;
+3. says "All systems online";
+4. opens the dashboard.
+
+While JARVIS is **on**, the listener steps aside and JARVIS's own wake word takes over. If a dashboard is open on this PC, "Hey Jarvis" opens voice chat with a time-of-day greeting ("Good morning, sir. What can I do for you?"). If no dashboard is open here, the PC greets you aloud and opens one.
+- Stop the listener: `.venv\Scripts\python -m backend.scripts.wake_listener --stop`. Its log is `data\logs\wake_listener.log`.
+- To start it at every login, put a shortcut to `scripts\start_wake_listener.bat` in `shell:startup`.
+
+**Claude in VS Code (the default for new Claude projects).** JARVIS creates the folder with `IDEA.md` and `PROMPT.md` (the full build prompt), opens it in VS Code, then opens **Claude's panel in that window with the prompt already typed in** through the Claude extension's link `vscode://anthropic.claude-code/open?prompt=…`. Press **Enter** in VS Code to start, then answer Claude's questions and approve its steps there. A follow-up message from the Claude page opens Claude's panel again with your text typed in.
+
+The old way is still there as **In the background**: JARVIS runs Claude itself and sends its questions and commands to the dashboard and your phone. Use it when you're away from the laptop. In chat, ask for it ("…in the background, I'll approve from my phone").
+
+## The brain (v1.11) - observes, proposes, never acts
+
+Open **Menu → Brain**. Every day at the scheduled time (default 08:00, while JARVIS is running), or when you press **Run now**, the brain:
+1. reads what it may read (Gmail deadlines/search if connected, files in the workspace, its own notes);
+2. ranks what matters by urgency;
+3. outputs **proposals**, never actions. Each one is an approval card with the exact tool and arguments, its reason, its tier and a sensitivity flag;
+4. writes a short report and logs everything.
+
+**It starts in dry-run mode:** the whole loop runs, but even approved proposals execute nothing. Untick *Dry run* once you trust it.
+
+**Control rules, all enforced in code (`backend/brain/service.py`), never by the model**
+- **The tool's tier decides,** not the model:
+  - **Tier 0** (read: `read_file`, `list_directory`, `recall`, `gmail_*`, `get_current_time`) runs at once and is logged.
+  - **Tier 1** (write inside the workspace: `write_file`, `create_folder`, `move/rename_path`, `remember`) needs your approval.
+  - **Tier 2** (leaves the machine: `send_whatsapp`) needs approval plus *"I've read the exact content"*.
+  - **Tier 3** (`delete_path`, installs) is not implemented and is refused.
+  - **Unknown or unlisted tools** default to *ask* (treated as Tier 2).
+- **The card shows the exact call.** The brain's description and reason appear separately, labelled *AI-written, not the action*.
+- **Every brain card is approved on its own.** There is never an "approve all". The default is No, and cards expire after 24 h.
+- **Sensitive content.** A scanner flags OTPs, passwords, Aadhaar/PAN, card and bank numbers, and tokens/keys. It's a warning only and will miss things.
+  - Flagged values are hidden in the card until you press **Reveal** (each reveal is logged), and are redacted in logs, the audit trail and anything the model sees.
+  - Any proposal that is Tier 2, is flagged, or contains text **copied from an email or file** needs the extra "I've read the exact content" tick, checked again on the server.
+- **Prompt injection.** Everything read is untrusted data, and the model is told to ignore instructions in it and flag them with `flag_suspicious`. If a run read anything external, its proposals are marked **"influenced by external content"**.
+- **Limits.**
+  - Per run: 10 model calls, 25 tool calls, 240 s, 5 proposals.
+  - Loop detection: the same call twice stops the run.
+  - Per day: 40 model calls and about 200k tokens. Tokens are *estimated*, because the provider doesn't report counts.
+  - All of these are set with `JARVIS_BRAIN_*` in `.env`.
+- **Kill switch.** Use the big button on the Brain page, **Ctrl+Alt+K** anywhere in the dashboard, or **`scripts\brain_kill.bat`**, which works even when the dashboard is down. It stops a run instantly (even discarding a model answer that arrives afterwards), withdraws open brain proposals, and blocks new runs until released.
+- **Memory and audit.**
+  - Short notes go to `<workspace>\.jarvis-brain\notes.md`. They're read back as untrusted data, and the file tools can't touch that folder.
+  - An append-only, redacted audit file is written per run in `data\brain\audit\<run>.jsonl`. It records what was read, proposed, flagged and decided.
+  - **Your decisions (patterns)** shows approve/reject counts per tool for *you* to review. The brain never changes its own rules from them.
+
+API: `GET /api/brain/status|runs|runs/{id}|patterns|notes`, `POST /api/brain/run|settings|kill`, `GET /api/brain/proposals/{id}/reveal`.
+
+## Personality, briefings and voice (v1.10)
+
+JARVIS behaves more like a suit AI (Karen / Tony's JARVIS): it calls you "sir" (`JARVIS_USER_NAME`, default `sir`; set your name there if you prefer), notices how you're doing, offers the next useful step, and keeps humour out of serious topics. The personality never bends the safety rules.
+
+- **Briefing.** When you open the dashboard it posts and speaks a short "here's where things stand": approvals waiting, Claude's questions, finished or running Claude projects, running task lists, and Gmail deadlines (cached for 30 minutes). It's built in code, not by the AI, so it is instant and no email text goes to the model. Browsers only allow speech after you've tapped the page, so it may speak on your first tap. `GET /api/briefing`.
+- **Spoken alerts** (per device). JARVIS speaks up when a new approval appears, Claude asks a question, finishes or fails, or a task list completes. At most one alert every 4 seconds, and never during voice chat.
+- **Voice.** Settings → Voice lets you pick JARVIS's voice from the device's voices, plus speed, pitch and a test button. The HUD reactor glows and pulses while JARVIS is speaking.
+- **"Hey Jarvis".** With `JARVIS_WAKE_WORD=true` (needs `requirements-voice.txt`) the PC's microphone is checked locally for the wake word. On a device with *Start voice chat on the wake word* ticked and the dashboard open, it opens **voice chat** with a greeting. Audio never leaves the PC for wake-word detection.
+
+## Gmail, read-only (v1.9)
+
+Ask "what's due this week?", "any mail from my DSA professor?", or "read that email". JARVIS can **only read**: it cannot send, reply, delete, label or change anything. Drafts may come later; sending will always need a tap.
+
+**Data safety (the point of the design)**
+- **Your password never touches JARVIS.** You sign in on Google's own page. JARVIS gets a *read-only* token (`gmail.readonly`). If Google ever grants more than that, JARVIS revokes it and refuses.
+- **Where secrets live.** The OAuth client and the token are stored in **Windows Credential Manager**, never in `.env`, the database, the logs, or the cloud server. Gmail is **laptop only** and **off by default** (`JARVIS_GMAIL=true` turns it on).
+- **The AI sees as little as possible, filtered in code first.**
+  - Security and money emails (OTPs, verification codes, password resets, sign-in alerts, bank/UPI/card/loan messages) are **hidden**: the model only learns that a hidden email exists.
+  - Long numbers (OTPs, phone, account and card numbers) are masked. Bodies are cut to 3,000 characters and snippets to 160. Senders appear as "Name (domain)", not the full address.
+  - *Deadlines* send only the sentences that contain both a deadline word and a date; the rest of the email never leaves the PC.
+- **Emails can't give orders.** Every result is labelled untrusted and the model is told never to follow instructions in an email. It has no send or delete tool to misuse anyway.
+- **The activity log** records only counts and message ids: no subjects, text or search terms.
+- **Revoke any time.** Settings → Gmail → *Disconnect* revokes the token at Google and deletes it. Or remove "JARVIS" at myaccount.google.com → Security → Third-party access.
+- **Remember:** the snippets that do go to the model are processed by your AI provider (Groq/Gemini), like any chat message.
+
+**One-time setup (about 10 minutes, on the laptop)**
+1. Go to https://console.cloud.google.com, create a project (e.g. "JARVIS").
+2. **APIs & Services → Library →** enable **Gmail API**.
+3. **Google Auth Platform / OAuth consent screen:** User type **External**, app name "JARVIS", your email.
+   - **Data access / Scopes:** add **only** `.../auth/gmail.readonly`.
+   - **Audience → Test users:** add your Gmail address. Leave it in *Testing*: no Google review is needed, but the sign-in **expires after 7 days**, so you click *Connect Gmail* again about weekly.
+4. **Clients → Create client → Desktop app.** Copy the **Client ID** and **Client secret**.
+5. `.venv\Scripts\python -m pip install -r requirements-gmail.txt`, set `JARVIS_GMAIL=true` in `.env`, restart JARVIS.
+6. **Settings → Gmail:** paste the two values (*Save in Credential Manager*), then **Connect Gmail**. The Google page opens **in the laptop's browser**; it will say the app is unverified (it's your own app): continue, allow *read*, done.
+
+API: `GET /api/gmail/status`, `POST /api/gmail/client|connect|disconnect|forget`.
 
 ## Agent Factory (v1.6)
 

@@ -111,6 +111,22 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     role TEXT NOT NULL,
     content TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    prompt TEXT NOT NULL,
+    reply TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    comment TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -127,7 +143,9 @@ def connect(db_path: Path):
 
 # Columns added after v0.1; applied with ALTER TABLE so existing databases upgrade in place.
 _PENDING_EXTRA_COLUMNS = {"paths": "TEXT", "preview": "TEXT", "project": "TEXT", "risk": "TEXT", "decided_at": "TEXT",
-                          "project_id": "TEXT", "agent_id": "TEXT", "auto": "INTEGER DEFAULT 0"}
+                          "project_id": "TEXT", "agent_id": "TEXT", "auto": "INTEGER DEFAULT 0",
+                          "conversation_id": "TEXT",  # v1.15: the chat whose AI proposed it
+                          "influenced": "INTEGER DEFAULT 0"}  # v1.17: proposed after untrusted content was read
 
 
 def init_db(db_path: Path) -> None:
@@ -138,3 +156,8 @@ def init_db(db_path: Path) -> None:
         for col, typ in _PENDING_EXTRA_COLUMNS.items():
             if col not in have:
                 conn.execute(f"ALTER TABLE pending_actions ADD COLUMN {col} {typ}")
+        # v1.15 multiple chats: every message belongs to a conversation; older messages (and anything JARVIS posts by
+        # itself) go to "main" (General).
+        if "conversation_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(chat_messages)")}:
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT NOT NULL DEFAULT 'main'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_conv ON chat_messages(conversation_id, id)")

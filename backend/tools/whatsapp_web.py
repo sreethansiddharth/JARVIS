@@ -29,7 +29,7 @@ WA_URL = "https://web.whatsapp.com/"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0")
 LINK_TIMEOUT = 180  # seconds the QR stays up for scanning
-LOAD_TIMEOUT = 75  # seconds to wait for a chat to open
+LOAD_TIMEOUT = 120  # seconds to wait for WhatsApp Web / a chat to load (a first load after a long break is slow)
 SENT_TIMEOUT = 45  # seconds to wait for the "sent" tick
 FAST_OPEN_TIMEOUT = 8  # seconds to wait for a chat opened inside the already-loaded app before reloading instead
 WARM_IDLE = 300  # seconds the hidden WhatsApp Web window stays open after its last use
@@ -61,6 +61,41 @@ SENT_STATES = ("sent", "delivered", "read")
 CLICK_LINK_JS = """(u) => { const a = document.createElement('a'); a.href = u; a.rel = 'noopener';
   document.body.appendChild(a); a.click(); a.remove(); }"""
 INVALID_TEXT = "Phone number shared via url is invalid"
+
+# ---- v1.13 reading (read-only) ----
+# The chat list: title, unread count and the visible text lines (time, last message preview) of each chat row.
+CHAT_LIST_JS = """() => {
+  const pane = document.querySelector('#pane-side') || document.querySelector('[aria-label="Chat list"]');
+  if (!pane) return null;
+  const seen = new Set(), out = [];
+  for (const r of pane.querySelectorAll('[role="listitem"], [role="row"]')) {
+    const t = r.querySelector('span[title]');
+    if (!t) continue;
+    const title = t.getAttribute('title');
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
+    const badge = [...r.querySelectorAll('[aria-label]')].find(e => /unread/i.test(e.getAttribute('aria-label') || ''));
+    let unread = 0;
+    if (badge) { const m = (badge.getAttribute('aria-label') || '').match(/(\\d+)/); unread = m ? +m[1] : 1; }
+    const lines = (r.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean).slice(0, 8);
+    out.push({title, unread, lines});
+  }
+  return out;
+}"""
+# The open chat's last messages: WhatsApp puts "[time, date] Sender: " on each message's copyable block.
+MESSAGES_JS = """(limit) => {
+  const rows = [...document.querySelectorAll('#main [role="row"]')].slice(-limit);
+  return rows.map(r => {
+    const pre = r.querySelector('[data-pre-plain-text]');
+    const meta = pre ? pre.getAttribute('data-pre-plain-text') : '';
+    const el = r.querySelector('.selectable-text') || (pre && pre.querySelector('span'));
+    const labels = [...r.querySelectorAll('[aria-label]')].map(e => (e.getAttribute('aria-label') || '').trim().toLowerCase());
+    const out = labels.includes('you:') || !!r.querySelector('.message-out');
+    return {meta, text: el ? el.innerText : '', out};
+  }).filter(m => m.text);
+}"""
+MAIN_TITLE_JS = """() => { const h = document.querySelector('#main header span[title], #main header [title]');
+  return h ? h.getAttribute('title') : (document.querySelector('#main header') || {}).innerText || ''; }"""
 
 
 class WhatsAppError(Exception):
@@ -182,6 +217,55 @@ class PlaywrightRunner:
 
     def send(self, profile: Path, number: str, text: str) -> dict:
         return self._submit(lambda: self._send(profile, number, text)).result(timeout=LOAD_TIMEOUT * 2 + SENT_TIMEOUT + 90)
+
+    # ---------------- v1.13 reading ----------------
+    def overview(self, profile: Path, groups_only: bool = True) -> dict:
+        return self._submit(lambda: self._overview(profile, groups_only)).result(timeout=LOAD_TIMEOUT + 60)
+
+    def read_chats(self, profile: Path, titles: list[str], per_chat: int) -> list[dict]:
+        return self._submit(lambda: self._read_chats(profile, titles, per_chat)).result(timeout=LOAD_TIMEOUT + 40 * len(titles) + 30)
+
+    @staticmethod
+    def _filter_groups(page) -> bool:
+        """Click the chat list's "Groups" filter if this WhatsApp Web has one."""
+        for loc in (page.get_by_role("tab", name="Groups"), page.get_by_role("button", name="Groups"),
+                    page.locator("#side").get_by_text("Groups", exact=True)):
+            try:
+                if loc.count():
+                    loc.first.click(timeout=3000)
+                    time.sleep(1.5)
+                    return True
+            except Exception:  # noqa: BLE001 - try the next way
+                continue
+        return False
+
+    def _overview(self, profile: Path, groups_only: bool) -> dict:
+        """Only the chat LIST (nothing is opened, so nothing is marked as read)."""
+        page = self._ready_page(profile)
+        page.keyboard.press("Escape")
+        time.sleep(1.0)  # let the list settle after loading
+        filtered = self._filter_groups(page) if groups_only else False
+        chats = page.evaluate(CHAT_LIST_JS) or []
+        return {"groups_filter": filtered, "chats": chats}
+
+    def _read_chats(self, profile: Path, titles: list[str], per_chat: int) -> list[dict]:
+        """Opens each chat (WhatsApp then marks it as read) and copies its last messages."""
+        page = self._ready_page(profile)
+        out = []
+        for title in titles:
+            page.keyboard.press("Escape")
+            row = page.locator("#pane-side").get_by_title(title, exact=True)
+            if not row.count():
+                out.append({"title": title, "error": "not found in the chat list"})
+                continue
+            row.first.click(timeout=5000)
+            end = time.time() + 15
+            while time.time() < end and title not in (page.evaluate(MAIN_TITLE_JS) or ""):
+                time.sleep(0.3)
+            time.sleep(1.0)  # messages render after the header
+            out.append({"title": title, "messages": page.evaluate(MESSAGES_JS, per_chat) or []})
+        page.keyboard.press("Escape")
+        return out
 
     def _send(self, profile: Path, number: str, text: str) -> dict:
         page = self._ready_page(profile)
@@ -339,6 +423,38 @@ class WhatsAppService:
             self.marker.unlink(missing_ok=True)
             shutil.rmtree(self.profile, ignore_errors=True)
         self._log("whatsapp_unlinked", "WhatsApp unlinked on this PC (also remove it under Linked devices on the phone)")
+
+    # ---------------- v1.13 reading (read-only) ----------------
+    def _browser_job(self, fn):
+        if not self.linked():
+            raise WhatsAppError("WhatsApp is not linked yet. Link it in Settings -> WhatsApp (scan the QR code once).")
+        if not hasattr(self.runner, "overview"):
+            raise WhatsAppError("Reading WhatsApp is not available.")
+        if not self._job.acquire(timeout=120):
+            raise WhatsAppError("WhatsApp is busy (linking or sending). Try again in a moment.")
+        try:
+            try:
+                return fn()
+            except WhatsAppError as e:
+                if str(e) == "NOT_LINKED":
+                    self.marker.unlink(missing_ok=True)
+                    raise WhatsAppError("WhatsApp is no longer linked (it was logged out). Link it again in Settings.") from None
+                raise
+            except Exception as e:  # noqa: BLE001 - browser problems
+                raise WhatsAppError(f"Could not read WhatsApp Web ({type(e).__name__}).") from None
+        finally:
+            self._job.release()
+
+    def overview(self, groups_only: bool = True) -> dict:
+        r = self._browser_job(lambda: self.runner.overview(self.profile, groups_only))
+        self._log("whatsapp_overview", f"WhatsApp: read the chat list ({len(r.get('chats', []))} chats)",
+                  chats=len(r.get("chats", [])))
+        return r
+
+    def read_chats(self, titles: list[str], per_chat: int = 25) -> list[dict]:
+        r = self._browser_job(lambda: self.runner.read_chats(self.profile, titles, per_chat))
+        self._log("whatsapp_read", f"WhatsApp: opened and read {len(titles)} chat(s)", chats=len(titles))
+        return r
 
     # ---------------- sending ----------------
     def warm(self) -> None:

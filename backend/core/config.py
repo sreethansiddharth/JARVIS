@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.7.0"
+VERSION = "1.18.0"
 
 
 class ConfigError(Exception):
@@ -69,6 +69,22 @@ class Settings(BaseSettings):
     jarvis_model_factory: str = ""  # optional model for factory agents (active provider); empty = the main model
     # --- v1.7 Task Crew ---
     jarvis_crew_parallel: int = 2  # task agents calling the model at the same moment (free tiers limit tokens/minute)
+    # --- v1.8 Claude Code projects ---
+    jarvis_claude_model: str = ""  # e.g. sonnet / opus; empty = your Claude Code default
+    jarvis_claude_max_turns: int = 300  # per run (the first build, or one follow-up message)
+    # --- v1.9 Gmail (read-only) ---
+    jarvis_gmail: bool = False  # opt-in; the sign-in itself is kept in Windows Credential Manager
+    # --- v1.10 Personality ---
+    jarvis_user_name: str = "sir"  # what JARVIS calls you in greetings and briefings ("sir", or your name)
+    # --- v1.11 Brain (observe -> propose; never acts) ---
+    jarvis_brain_max_iterations: int = 10  # model calls per run
+    jarvis_brain_max_tool_calls: int = 25  # tool calls per run
+    jarvis_brain_timeout_seconds: int = 240  # per run
+    jarvis_brain_daily_calls: int = 40  # model calls per day, all runs together
+    jarvis_brain_daily_tokens: int = 200000  # ESTIMATED tokens per day (provider token counts aren't available)
+    # --- v1.17 ---
+    jarvis_injection_guard: bool = True  # v1.18: score untrusted tool output with Prompt Guard 2 (needs GROQ_API_KEY)
+    jarvis_router_log: bool = False  # opt-in: log requests + chosen tools locally, for training a small router model
     jarvis_log_dir: Path = Path("./data/logs")
     jarvis_db_path: Path = Path("./data/jarvis.db")
 

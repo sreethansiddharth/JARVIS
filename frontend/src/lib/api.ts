@@ -49,6 +49,71 @@ export interface Approval {
   agent_id?: string | null;
   agent_label?: string | null;
   auto_approved?: boolean;
+  brain?: BrainInfo; // v1.11: proposed by the brain
+  influenced?: boolean; // v1.17: proposed after reading outside content and it sends data out
+}
+export interface BrainStatus {
+  enabled: boolean;
+  dry_run: boolean;
+  schedule_on: boolean;
+  schedule_time: string;
+  killed: boolean;
+  running: boolean;
+  usage_today: { calls: number; tokens: number };
+  caps: { calls: number; tokens_estimated: number; iterations: number; tool_calls: number; timeout_seconds: number };
+  llm_configured: boolean;
+  notes_file: string;
+}
+export interface BrainProposal {
+  action_id: string;
+  tool: string;
+  brain_tier: number;
+  description: string | null;
+  reason: string | null;
+  sensitive: string[];
+  influenced: boolean;
+  copied_external: boolean;
+  dry_run: boolean;
+  decision: string | null;
+}
+export interface BrainRun {
+  id: string;
+  started_at: string;
+  trigger: string;
+  status: "running" | "done" | "stopped" | "failed";
+  dry_run: boolean;
+  stop_reason: string | null;
+  report: string | null;
+  read_external: boolean;
+  reads: { tool: string; args: Record<string, unknown>; ok: boolean }[];
+  flags: { source: string; concern: string }[];
+  model_calls: number;
+  tool_calls: number;
+  est_tokens: number;
+  finished_at: string | null;
+  proposals?: BrainProposal[];
+}
+export interface BrainPattern {
+  tool: string;
+  influenced: boolean;
+  approved: number;
+  rejected: number;
+  expired: number;
+  failed: number;
+  pending: number;
+}
+export interface BrainInfo {
+  run_id: string;
+  tier: number;
+  description: string | null;
+  reason: string | null;
+  sensitive: string[];
+  influenced: boolean;
+  copied_external: boolean;
+  dry_run: boolean;
+  args: Record<string, unknown>;
+  has_hidden: boolean;
+  needs_content_confirm: boolean;
 }
 export interface PlanVersion {
   id?: string;
@@ -180,7 +245,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers = new Headers(init.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  // JSON by default; a FormData upload sets its own multipart boundary, so it must not be overridden
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   let res: Response;
   try {
     res = await fetch(path, { ...init, headers });
@@ -237,14 +303,103 @@ export interface WhatsAppStatus {
   daily_cap?: number;
 }
 
+export interface Briefing {
+  name: string;
+  text: string;
+  items: { kind: string; count?: number }[];
+  generated_at: string;
+}
+
+export interface StudyDocument {
+  id: string;
+  name: string;
+  path: string;
+  toc_source: "pdf" | "headings" | "generated" | "pages";
+  pages: number;
+  leaves: number;
+  added_at: string;
+}
+export interface StudySection {
+  id: string;
+  level: number;
+  path_str: string;
+  title: string;
+  page_start: number;
+  page_end: number;
+  is_leaf: number | boolean;
+}
+export interface StudyAnswer {
+  found: boolean;
+  answer: string;
+  spoken: string;
+  citation: string;
+  sections: { section_id: string; doc_name: string; path: string; pages: string }[];
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  last_message: string;
+  messages: number;
+  busy: boolean;
+}
+
+export interface Reminder {
+  id: string;
+  created_at: string;
+  due_at: string;
+  due_label: string;
+  text: string;
+  source: string | null;
+  status: "scheduled" | "done" | "cancelled";
+}
+
+export interface GmailStatus {
+  available: boolean;
+  configured?: boolean;
+  connected?: boolean;
+  email?: string | null;
+  scope?: string;
+  connecting?: boolean;
+  error?: string | null;
+}
+
 export const api = {
   status: () => request<StatusInfo>("/api/status"),
-  history: () => request<{ messages: ChatMessage[] }>("/api/chat/history?limit=100"),
-  chat: (message: string, input: "text" | "voice" = "text") =>
-    request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean }>("/api/chat", {
+  briefing: () => request<Briefing>("/api/briefing"),
+  trifecta: () =>
+    request<{ tools: { tool: string; private: boolean; untrusted: boolean; outbound: boolean; known: boolean }[] }>("/api/safety/trifecta"),
+  reminders: () => request<{ reminders: Reminder[] }>("/api/reminders"),
+  checkinsDue: () => request<{ asked: { id: string; about: string; text: string }[] }>("/api/checkins/due", { method: "POST" }),
+  cancelReminder: (id: string) => request<{ reminder: Reminder }>(`/api/reminders/${id}/cancel`, { method: "POST" }),
+  rateReply: (conversation_id: string, reply: string, rating: 1 | -1, comment = "") =>
+    request<{ ok: boolean }>("/api/chat/feedback", { method: "POST", body: JSON.stringify({ conversation_id, reply, rating, comment }) }),
+  feedback: () => request<{ up: number; down: number; notes: string[] }>("/api/feedback"),
+  naturalVoice: () => request<{ state: string; voices: string[]; terms_url: string | null }>("/api/voice/natural"),
+  history: (conversation_id = "main") =>
+    request<{ messages: ChatMessage[] }>(`/api/chat/history?limit=100&conversation_id=${encodeURIComponent(conversation_id)}`),
+  chat: (message: string, input: "text" | "voice" | "conversation" = "text", conversation_id = "main", heard_while_speaking = false) =>
+    request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean; cards?: { id: string; content: string }[] }>("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ message, input }),
+      body: JSON.stringify({ message, input, conversation_id, ...(heard_while_speaking ? { heard_while_speaking } : {}) }),
     }),
+  conversations: () => request<{ conversations: Conversation[] }>("/api/conversations"),
+  studyDocuments: () => request<{ documents: StudyDocument[] }>("/api/study/documents"),
+  studyToc: (id: string) => request<{ sections: StudySection[] }>(`/api/study/documents/${id}/toc`),
+  studyDelete: (id: string) => request<{ action_id: string; summary: string }>(`/api/study/documents/${id}/delete`, { method: "POST" }),
+  studyAsk: (question: string, mode: "explain" | "quick" = "explain") =>
+    request<StudyAnswer>("/api/study/ask", { method: "POST", body: JSON.stringify({ question, mode }) }),
+  studyUpload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ uploaded: string; action_id: string; summary: string }>("/api/study/upload", { method: "POST", body: form });
+  },
+  newConversation: () => request<{ conversation: Conversation }>("/api/conversations", { method: "POST" }),
+  renameConversation: (id: string, title: string) =>
+    request<{ conversation: Conversation }>(`/api/conversations/${id}/rename`, { method: "POST", body: JSON.stringify({ title }) }),
+  deleteConversation: (id: string) => request<{ ok: boolean }>(`/api/conversations/${id}`, { method: "DELETE" }),
   voiceStatus: () =>
     request<VoiceStatus>("/api/voice/status"),
   transcribe: (audio: Blob) =>
@@ -255,11 +410,20 @@ export const api = {
     }),
   approvals: () => request<{ approvals: Approval[] }>("/api/approvals?status=pending"),
   recentDecided: () => request<{ approvals: Approval[] }>("/api/approvals?status="),
-  approve: (id: string, confirm_name?: string) =>
+  approve: (id: string, confirm_name?: string, confirm_content?: boolean) =>
     request<{ approval: Approval; assistant_reply: string | null; assistant_reply_id: string | null }>(`/api/approvals/${id}/approve`, {
       method: "POST",
-      body: JSON.stringify(confirm_name === undefined ? {} : { confirm_name }),
+      body: JSON.stringify({ ...(confirm_name === undefined ? {} : { confirm_name }), ...(confirm_content ? { confirm_content: true } : {}) }),
     }),
+  brainKill: (on: boolean) => request<BrainStatus>("/api/brain/kill", { method: "POST", body: JSON.stringify({ on }) }),
+  brainStatus: () => request<BrainStatus>("/api/brain/status"),
+  brainSettings: (s: Partial<Pick<BrainStatus, "enabled" | "dry_run" | "schedule_on" | "schedule_time">>) =>
+    request<BrainStatus>("/api/brain/settings", { method: "POST", body: JSON.stringify(s) }),
+  brainRun: () => request<{ run: BrainRun }>("/api/brain/run", { method: "POST" }),
+  brainRuns: () => request<{ runs: BrainRun[] }>("/api/brain/runs"),
+  brainPatterns: () => request<{ patterns: BrainPattern[] }>("/api/brain/patterns"),
+  brainNotes: () => request<{ notes: string }>("/api/brain/notes"),
+  brainReveal: (id: string) => request<{ action_id: string; arguments: Record<string, unknown> }>(`/api/brain/proposals/${id}/reveal`),
   reject: (id: string) =>
     request<{ approval: Approval; assistant_reply: string | null; assistant_reply_id: string | null }>(`/api/approvals/${id}/reject`, { method: "POST" }),
   approveBatch: (ids: string[]) =>
@@ -275,6 +439,12 @@ export const api = {
   whatsappLink: () => request<WhatsAppStatus>("/api/whatsapp/link", { method: "POST" }),
   whatsappCancelLink: () => request<{ ok: boolean }>("/api/whatsapp/link/cancel", { method: "POST" }),
   whatsappUnlink: () => request<WhatsAppStatus>("/api/whatsapp/unlink", { method: "POST" }),
+  gmail: () => request<GmailStatus>("/api/gmail/status"),
+  gmailClient: (client_id: string, client_secret: string) =>
+    request<GmailStatus>("/api/gmail/client", { method: "POST", body: JSON.stringify({ client_id, client_secret }) }),
+  gmailConnect: () => request<GmailStatus & { url: string }>("/api/gmail/connect", { method: "POST" }),
+  gmailDisconnect: () => request<GmailStatus>("/api/gmail/disconnect", { method: "POST" }),
+  gmailForget: () => request<GmailStatus>("/api/gmail/forget", { method: "POST" }),
   changeToken: (current_token: string, new_token: string) =>
     request<{ ok: boolean }>("/api/settings/token", { method: "POST", body: JSON.stringify({ current_token, new_token }) }),
   sensitiveFolders: () => request<{ folders: string[] }>("/api/settings/sensitive-folders"),
@@ -310,3 +480,18 @@ export const api = {
   removeSensitiveFolder: (path: string) =>
     request<{ folder: string }>("/api/settings/sensitive-folders", { method: "DELETE", body: JSON.stringify({ path }) }),
 };
+
+/** v1.18 natural voice: WAV audio of `text` from the server, or null (the caller falls back to the browser voice). */
+export async function fetchSpeech(text: string, voice = "daniel"): Promise<Blob | null> {
+  const token = getToken();
+  try {
+    const res = await fetch("/api/voice/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ text, voice }),
+    });
+    return res.ok ? await res.blob() : null;
+  } catch {
+    return null;
+  }
+}

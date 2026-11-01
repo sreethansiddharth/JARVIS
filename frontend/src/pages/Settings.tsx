@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import GmailSettings from "../components/GmailSettings";
 import TokenSettings from "../components/TokenSettings";
+import TrifectaAudit from "../components/TrifectaAudit";
 import WhatsAppSettings from "../components/WhatsAppSettings";
 import { api, type VoiceStatus } from "../lib/api";
 import {
   chooseVoiceInput,
   detectCaps,
+  listVoices,
   loadPrefs,
   savePrefs,
   speak,
@@ -18,8 +21,23 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
+  const [natural, setNatural] = useState<{ state: string; terms_url: string | null } | null>(null);
+  useEffect(() => {
+    api.naturalVoice().then(setNatural).catch(() => setNatural(null));
+  }, [prefs.natural]);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const [voices, setVoices] = useState(() => listVoices());
   const caps = detectCaps();
+  // Voices often load a moment after the page.
+  useEffect(() => {
+    const synth = (window as Window & typeof globalThis).speechSynthesis;
+    if (!synth?.addEventListener) return;
+    const on = () => setVoices(listVoices());
+    synth.addEventListener("voiceschanged", on);
+    return () => synth.removeEventListener("voiceschanged", on);
+  }, []);
+  const lang = (navigator.language || "en").slice(0, 2);
+  const shown = [...voices].sort((a, b) => Number(b.lang.startsWith(lang)) - Number(a.lang.startsWith(lang)) || a.name.localeCompare(b.name));
   const update = (patch: Partial<Prefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
@@ -125,14 +143,92 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
           />
         </label>
         {!caps.speechSynthesis && <p className="text-xs text-danger">This browser cannot read aloud.</p>}
+
+        <label className="mt-4 flex min-h-12 items-center justify-between gap-3">
+          <span>
+            Natural voice
+            <span className="block text-xs text-muted">
+              A lifelike voice from the server (Orpheus on Groq). Falls back to this device's voice if it can't play.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="h-6 w-6 accent-cyan-400"
+            checked={prefs.natural}
+            onChange={(e) => {
+              unlockSpeech();
+              update({ natural: e.target.checked });
+            }}
+            aria-label="Natural voice"
+          />
+        </label>
+        {prefs.natural && natural?.state === "needs_terms" && (
+          <p className="text-xs text-danger">
+            Groq needs its terms for this voice accepted once:{" "}
+            <a className="underline" href={natural.terms_url ?? "#"} target="_blank" rel="noreferrer">
+              open the Groq console
+            </a>
+            . Until then JARVIS uses this device's voice.
+          </p>
+        )}
+        {prefs.natural && natural?.state === "unavailable" && (
+          <p className="text-xs text-muted">Needs GROQ_API_KEY on the server; using this device's voice.</p>
+        )}
+
+        <label className="mt-4 block">
+          <span className="text-sm">JARVIS's voice</span>
+          <select
+            value={prefs.voiceName}
+            onChange={(e) => update({ voiceName: e.target.value })}
+            aria-label="JARVIS's voice"
+            disabled={!caps.speechSynthesis}
+            className="mt-1 block min-h-12 w-full rounded-lg border border-line bg-bg px-3 text-base"
+          >
+            <option value="">JARVIS default (British voice if available)</option>
+            {shown.map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="mt-3 grid grid-cols-2 gap-4">
+          <label className="block text-sm">
+            Speed {prefs.rate.toFixed(2)}
+            <input type="range" min={0.7} max={1.4} step={0.05} value={prefs.rate} onChange={(e) => update({ rate: Number(e.target.value) })}
+              aria-label="Speaking speed" className="mt-1 w-full accent-cyan-400" />
+          </label>
+          <label className="block text-sm">
+            Pitch {prefs.pitch.toFixed(2)}
+            <input type="range" min={0.7} max={1.4} step={0.05} value={prefs.pitch} onChange={(e) => update({ pitch: Number(e.target.value) })}
+              aria-label="Voice pitch" className="mt-1 w-full accent-cyan-400" />
+          </label>
+        </div>
         <button
           type="button"
-          onClick={() => speak("This is how JARVIS replies will sound.")}
+          onClick={() => speak("Good to see you, sir. This is how I'll sound. Ready when you are.")}
           disabled={!caps.speechSynthesis}
-          className="mt-1 min-h-10 rounded-lg border border-line px-3 text-sm disabled:opacity-50"
+          className="mt-2 min-h-10 rounded-lg border border-line px-3 text-sm disabled:opacity-50"
         >
           Test voice
         </button>
+
+        <label className="mt-4 flex min-h-12 items-center justify-between gap-3">
+          <span>
+            Spoken briefing when I open JARVIS
+            <span className="block text-xs text-muted">A short "here's where things stand": approvals, Claude's questions, deadlines from Gmail.</span>
+          </span>
+          <input type="checkbox" className="h-6 w-6 accent-cyan-400" checked={prefs.briefing} onChange={(e) => update({ briefing: e.target.checked })}
+            aria-label="Spoken briefing" />
+        </label>
+        <label className="mt-2 flex min-h-12 items-center justify-between gap-3">
+          <span>
+            Speak up when something needs me
+            <span className="block text-xs text-muted">New approvals, Claude's questions, finished projects and task lists. Never during voice chat.</span>
+          </span>
+          <input type="checkbox" className="h-6 w-6 accent-cyan-400" checked={prefs.alerts} onChange={(e) => update({ alerts: e.target.checked })}
+            aria-label="Spoken alerts" />
+        </label>
 
         <label className="mt-4 block">
           <span className="text-sm">Voice input method</span>
@@ -170,14 +266,14 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
 
         <label className="mt-2 flex min-h-12 items-center justify-between gap-3">
           <span>
-            Start listening on the wake word ("Hey Jarvis")
+            Start voice chat on the wake word ("Hey Jarvis")
             <span className="block text-xs text-muted">
               {voice?.wake_word.enabled
                 ? voice.wake_word.running
                   ? "Server wake word is running (local only)."
                   : `Server wake word is enabled but not running${voice.wake_word.error ? `: ${voice.wake_word.error}` : "."}`
                 : "Disabled on the server (JARVIS_WAKE_WORD=false). See the README to enable it."}{" "}
-              It only starts a listening session.
+              It only opens voice chat; the dashboard must be open on this device.
             </span>
           </span>
           <input
@@ -192,7 +288,9 @@ export default function Settings({ onBack, onLogout }: { onBack: () => void; onL
       </section>
 
       <WhatsAppSettings />
+      <GmailSettings />
 
+      <TrifectaAudit />
       <TokenSettings />
 
       <button type="button" onClick={onLogout} className="min-h-12 w-full rounded-xl border border-danger/50 text-danger">

@@ -59,6 +59,11 @@ class ApprovalService:
         self.projects = projects  # ProjectStore (Project Builder), or None
         self.auto_daily_cap = auto_daily_cap
         self.laptop_queue = None  # v1.5 cloud: link.cloud.LaptopQueue
+        # v1.11 brain hooks (all optional):
+        self.annotators: list = []  # fn(public_dict, row): add fields to what the dashboard sees
+        self.approve_guards: list = []  # fn(row, confirm_content): raise ApprovalError to refuse an approval
+        self.dry_run_check = None  # fn(row) -> True: record the approval but execute NOTHING
+        self.decision_hooks: list = []  # fn(action_id, project_id, status): after every final decision
 
     # ---- sensitive folders ----
     def sensitive_folders(self) -> list[Path]:
@@ -67,7 +72,8 @@ class ApprovalService:
 
     # ---- proposing ----
     def propose(self, name: str, args: Any, project_id: str | None = None, agent_id: str | None = None,
-                auto_safe: bool = False) -> dict:
+                auto_safe: bool = False, tier_override: int | None = None, force_safe: bool = False,
+                conversation_id: str | None = None, influenced: bool = False) -> dict:
         """Called by the agent for write/dangerous tools. Never executes - except Tier 1 file/folder CREATION inside a
         project that has opted in to auto-approval (see _auto_ok). Returns the result the model sees."""
         if self.registry.needs_laptop(name):  # v1.5 cloud: the laptop prepares and classifies it
@@ -88,6 +94,10 @@ class ApprovalService:
             tier, mode = 3, "safe"
         if prepared.op == "install":  # installs reach the network: always Safe mode
             mode = "safe"
+        if tier_override is not None:  # v1.11 brain: the TOOL's tier, never lower than the path policy's
+            tier = max(tier, tier_override)
+        if force_safe:  # approved one at a time, never in a batch
+            mode = "safe"
         proj = self.projects.get(project_id) if (project_id and self.projects) else None
         auto = False
         if proj:
@@ -100,9 +110,11 @@ class ApprovalService:
         with connect(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO pending_actions (id, created_at, tool, arguments, summary, tier, mode, status, paths,"
-                " preview, project, risk, project_id, agent_id, auto) VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)",
+                " preview, project, risk, project_id, agent_id, auto, conversation_id, influenced)"
+                " VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)",
                 (action_id, _now().isoformat(), name, json.dumps(clean), prepared.summary, tier, mode,
-                 json.dumps(prepared.paths), prepared.preview, cls.project, tool.risk, project_id, agent_id, int(auto)),
+                 json.dumps(prepared.paths), prepared.preview, cls.project, tool.risk, project_id, agent_id, int(auto),
+                 conversation_id, int(influenced)),
             )
         self.logger.log("action_proposed", prepared.summary, id=action_id, tool=name, tier=tier, mode=mode,
                         risk=tool.risk, paths=prepared.paths, tier_reasons=cls.reasons, args=_short(clean),
@@ -187,10 +199,27 @@ class ApprovalService:
         for r in rows:
             self.logger.log("action_rejected", f"Cancelled with the build: {r['summary']}", id=r["id"], tool=r["tool"],
                             tier=r["tier"], mode=r["mode"], project_id=project_id)
+            self._decided(r["id"], project_id, "rejected")
         return len(rows)
 
     # ---- reading ----
     def _public(self, row) -> dict:
+        out = self._public_base(row)
+        for fn in self.annotators:
+            try:
+                fn(out, row)
+            except Exception:  # noqa: BLE001 - extra info must never hide a card
+                pass
+        return out
+
+    def _decided(self, action_id: str, project_id: str | None, status: str) -> None:
+        for fn in self.decision_hooks:
+            try:
+                fn(action_id, project_id, status)
+            except Exception:  # noqa: BLE001 - bookkeeping must never undo a decision
+                pass
+
+    def _public_base(self, row) -> dict:
         args = json.loads(row["arguments"])
         created = datetime.fromisoformat(row["created_at"])
         paths = json.loads(row["paths"] or "[]")
@@ -204,6 +233,9 @@ class ApprovalService:
             "requires_confirmation": dangerous, "confirm_target": _basename(paths[0]) if dangerous and paths else None,
             "project_id": row["project_id"], "agent_id": row["agent_id"], "auto_approved": bool(row["auto"]),
             "agent_label": self._agent_label(row["agent_id"], row["project_id"]),
+            "conversation_id": row["conversation_id"] if "conversation_id" in row.keys() else None,
+            # v1.17 lethal trifecta: proposed after untrusted content was read, and it would send data out
+            "influenced": bool(row["influenced"]) if "influenced" in row.keys() else False,
         }
 
     def _agent_label(self, agent_id: str | None, project_id: str | None = None) -> str | None:
@@ -211,8 +243,12 @@ class ApprovalService:
             return None
         factory = str(project_id or "").startswith("factory:")  # v1.6: proposed by an Agent Factory run
         crew = str(project_id or "").startswith("task:")  # v1.7: proposed by a Task Crew agent
+        claude = str(project_id or "").startswith("claude:")  # v1.8: asked for by a Claude Code session
+        if str(project_id or "").startswith("mcp:"):  # v1.17: asked for by an outside agent over MCP
+            return f"MCP: {agent_id}"
         sql = ("SELECT name FROM factory_agents WHERE id = ?" if factory else
                "SELECT title AS name FROM crew_tasks WHERE id = ?" if crew else
+               "SELECT name FROM claude_sessions WHERE id = ?" if claude else
                "SELECT name FROM project_agents WHERE id = ?")
         with connect(self.db_path) as conn:
             try:
@@ -221,6 +257,8 @@ class ApprovalService:
                 r = None
         if not r:
             return None
+        if claude:
+            return f"Claude Code: {r['name']}"
         if crew:
             return "Task: " + (r["name"] if len(r["name"]) <= 60 else r["name"][:57] + "...")
         return f"Factory agent: {r['name']}" if factory else r["name"]
@@ -228,13 +266,14 @@ class ApprovalService:
     def expire_stale(self) -> int:
         cutoff = (_now() - self.ttl).isoformat()
         with connect(self.db_path) as conn:
-            rows = conn.execute("SELECT id, tool FROM pending_actions WHERE status='pending' AND created_at < ?",
+            rows = conn.execute("SELECT id, tool, project_id FROM pending_actions WHERE status='pending' AND created_at < ?",
                                 (cutoff,)).fetchall()
             for r in rows:
                 conn.execute("UPDATE pending_actions SET status='expired', decided_at=? WHERE id=? AND status='pending'",
                              (_now().isoformat(), r["id"]))
         for r in rows:
             self.logger.log("action_expired", f"Pending action expired: {r['tool']}", id=r["id"])
+            self._decided(r["id"], r["project_id"], "expired")
         return len(rows)
 
     def list(self, status: str | None = "pending", limit: int = 100) -> list[dict]:
@@ -272,11 +311,21 @@ class ApprovalService:
             raise ApprovalError("Action is no longer pending.", 409)
         self.logger.log("action_rejected", f"Rejected: {row['summary']}", id=action_id, tool=row["tool"],
                         tier=row["tier"], mode=row["mode"])
+        self._decided(action_id, row["project_id"], "rejected")
         return self.get(action_id)
 
-    def approve(self, action_id: str, confirm_name: str | None = None) -> dict:
+    def approve(self, action_id: str, confirm_name: str | None = None, confirm_content: bool = False) -> dict:
         self.expire_stale()
         row = self._row(action_id)
+        if row["status"] == "pending":
+            if "influenced" in row.keys() and row["influenced"] and not confirm_content:
+                # v1.17: possibly steered by an email/message/web page and it sends data out: only an on-screen
+                # approval with "I've read the exact content" counts (never a spoken or typed "approve")
+                raise ApprovalError("This was proposed after reading outside content and it sends data out: check the "
+                                    "exact content on its card, tick \"I've read the exact content\" and approve "
+                                    "there.", 400)
+            for guard in self.approve_guards:  # e.g. the brain's "I've read the exact content" rule
+                guard(row, confirm_content)
         if row["status"] == "expired":
             raise ApprovalError("This action expired; ask JARVIS to propose it again.", 410)
         if row["status"] != "pending":
@@ -305,6 +354,14 @@ class ApprovalService:
         self.logger.log("action_approved", f"{prefix}{row['summary']}", id=action_id, tool=row["tool"],
                         tier=row["tier"], mode=row["mode"], project_id=row["project_id"], **tag)
 
+        if self.dry_run_check is not None and self.dry_run_check(row):  # v1.11 brain dry run: decide, run nothing
+            result = {"ok": True, "dry_run": True, "note": "Dry run: approved, but nothing was executed."}
+            with connect(self.db_path) as conn:
+                conn.execute("UPDATE pending_actions SET result=? WHERE id=?", (json.dumps(result), action_id))
+            self.logger.log("action_dry_run", f"Dry run (not executed): {row['summary']}", id=action_id,
+                            tool=row["tool"], project_id=row["project_id"])
+            self._decided(action_id, row["project_id"], "approved")
+            return self.get(action_id)
         try:  # execute the STORED arguments, re-validated against the sandbox right now
             result = self.registry.run_approved(row["tool"], json.loads(row["arguments"]),
                                                 json.loads(row["paths"] or "[]"), self.ctx)
@@ -317,6 +374,7 @@ class ApprovalService:
         self.logger.log(f"action_{status}", f"{status.capitalize()}: {row['summary']}", id=action_id, tool=row["tool"],
                         tier=row["tier"], mode=row["mode"], ok=bool(result.get("ok")), error=result.get("error"),
                         project_id=row["project_id"], **tag)
+        self._decided(action_id, row["project_id"], status)
         return self.get(action_id)
 
     def approve_batch(self, ids: list[str]) -> list[dict]:

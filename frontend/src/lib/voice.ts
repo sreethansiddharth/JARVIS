@@ -5,9 +5,27 @@ export interface Prefs {
   voiceInput: VoiceInputPref;
   speakReplies: boolean; // read assistant replies aloud (default OFF)
   autoSend: boolean; // send a recognised voice message straight away
-  wake: boolean; // start listening when the server hears the wake word (default OFF)
+  wake: boolean; // start voice chat when the server hears the wake word (default OFF)
+  voiceName: string; // a voice from this device ("" = the device default)
+  rate: number; // 0.7 - 1.4
+  pitch: number; // 0.7 - 1.4
+  briefing: boolean; // greet with a spoken briefing when the dashboard opens
+  alerts: boolean; // speak up when something new needs you (approval, Claude question, finished work)
+  natural: boolean; // v1.18: the server's natural voice (Orpheus via Groq); falls back to the device voice
 }
-export const DEFAULT_PREFS: Prefs = { voiceInput: "auto", speakReplies: false, autoSend: true, wake: false };
+export const DEFAULT_PREFS: Prefs = {
+  voiceInput: "auto",
+  speakReplies: false,
+  autoSend: true,
+  wake: false,
+  voiceName: "",
+  rate: 1.05,
+  pitch: 1,
+  briefing: true,
+  alerts: true,
+  natural: false,
+};
+const clampNum = (v: unknown, d: number) => (typeof v === "number" && isFinite(v) ? Math.min(1.4, Math.max(0.7, v)) : d);
 const PREFS_KEY = "jarvis_prefs";
 
 export function loadPrefs(): Prefs {
@@ -18,6 +36,12 @@ export function loadPrefs(): Prefs {
       speakReplies: raw.speakReplies === true,
       autoSend: raw.autoSend !== false,
       wake: raw.wake === true,
+      voiceName: typeof raw.voiceName === "string" ? raw.voiceName.slice(0, 200) : "",
+      rate: clampNum(raw.rate, DEFAULT_PREFS.rate),
+      pitch: clampNum(raw.pitch, DEFAULT_PREFS.pitch),
+      briefing: raw.briefing !== false,
+      alerts: raw.alerts !== false,
+      natural: raw.natural === true,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -206,15 +230,93 @@ export interface Recorder {
   cancel(): void;
 }
 
-export async function startRecording(onAutoStop: () => void, w: Window & typeof globalThis = window): Promise<Recorder> {
+// ---------- end of speech (voice chat, recording mode) ----------
+export const SILENCE_MS = 1300; // this much quiet after speaking ends the turn
+export const NO_SPEECH_MS = 8000; // nothing said at all: give up on this turn
+
+/** Feed loudness samples (RMS, every `stepMs`) and learn when the speaker has finished. Pure, so it is testable. */
+export function createSilenceDetector(stepMs: number, silenceMs = SILENCE_MS, noSpeechMs = NO_SPEECH_MS) {
+  let elapsed = 0;
+  let floor = 0;
+  let floorN = 0;
+  let loudMs = 0;
+  let quietMs = 0;
+  let heard = false;
+  return {
+    /** Returns "speech-ended" or "no-speech" once, otherwise null. */
+    push(rms: number): "speech-ended" | "no-speech" | null {
+      elapsed += stepMs;
+      if (elapsed <= 400) {
+        floor = (floor * floorN + rms) / ++floorN; // the room's background level
+        return null;
+      }
+      const loud = rms > Math.max(0.015, floor * 3);
+      if (loud) {
+        loudMs += stepMs;
+        quietMs = 0;
+        if (loudMs >= 250) heard = true;
+      } else {
+        quietMs += stepMs;
+        if (!heard) loudMs = 0;
+      }
+      if (heard && quietMs >= silenceMs) return "speech-ended";
+      if (!heard && elapsed >= noSpeechMs) return "no-speech";
+      return null;
+    },
+    get heard() {
+      return heard;
+    },
+  };
+}
+
+function watchSilence(stream: MediaStream, onDone: () => void, w: Window & typeof globalThis): () => void {
+  const AC = (w as any).AudioContext || (w as any).webkitAudioContext;
+  if (!AC) return () => {};
+  const ctx = new AC();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Float32Array(analyser.fftSize);
+  const det = createSilenceDetector(100);
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    if (det.push(Math.sqrt(sum / buf.length))) {
+      clearInterval(timer);
+      onDone();
+    }
+  }, 100);
+  return () => {
+    clearInterval(timer);
+    ctx.close?.();
+  };
+}
+
+export async function startRecording(
+  onAutoStop: () => void,
+  w: Window & typeof globalThis = window,
+  opts: { stopOnSilence?: boolean } = {},
+): Promise<Recorder> {
   const stream = await w.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   const MR = (w as any).MediaRecorder;
   const mime = pickRecorderMime(MR);
   const rec = new MR(stream, mime ? { mimeType: mime } : undefined);
   const chunks: Blob[] = [];
   rec.ondataavailable = (e: BlobEvent) => e.data && e.data.size > 0 && chunks.push(e.data);
-  const release = () => stream.getTracks().forEach((t) => t.stop());
+  let stopWatch = () => {};
+  const release = () => {
+    stopWatch();
+    stream.getTracks().forEach((t) => t.stop());
+  };
   const timer = setTimeout(onAutoStop, MAX_RECORD_SECONDS * 1000);
+  if (opts.stopOnSilence) {
+    try {
+      stopWatch = watchSilence(stream, onAutoStop, w); // voice chat: no tap needed to finish a sentence
+    } catch {
+      /* no audio analysis here: the user taps to stop, as usual */
+    }
+  }
   rec.start();
   return {
     stop: () =>
@@ -257,7 +359,119 @@ export function speakableText(text: string, maxChars = 600): string {
   return t;
 }
 
+let speechGen = 0; // bumped by cancelSpeech, so a reply being read in pieces stops for good
+
+// "Is JARVIS talking right now?" - drives the HUD's speaking glow.
+type SpeakingListener = (speaking: boolean) => void;
+const speakingListeners = new Set<SpeakingListener>();
+let speakingNow = false;
+function setSpeaking(v: boolean): void {
+  if (v === speakingNow) return;
+  speakingNow = v;
+  speakingListeners.forEach((cb) => cb(v));
+}
+export function onSpeaking(cb: SpeakingListener): () => void {
+  speakingListeners.add(cb);
+  return () => speakingListeners.delete(cb);
+}
+export function isSpeaking(): boolean {
+  return speakingNow;
+}
+// Voice chat is open (the mic may be live): spoken alerts wait so JARVIS doesn't talk over you or hear itself.
+let voiceChatOpen = false;
+export function setVoiceChatOpen(v: boolean): void {
+  voiceChatOpen = v;
+}
+export function isVoiceChatOpen(): boolean {
+  return voiceChatOpen;
+}
+
+/** The voices this device offers (they may load a moment after the page). */
+export function listVoices(w: Window & typeof globalThis = window): { name: string; lang: string }[] {
+  try {
+    return (w.speechSynthesis?.getVoices?.() ?? []).map((v) => ({ name: v.name, lang: v.lang }));
+  } catch {
+    return [];
+  }
+}
+
+/** The default JARVIS voice: a British male voice if the device has one (iPhone "Daniel", Chrome "Google UK English
+ *  Male", Windows/Edge "Ryan"/"George"/"Thomas"), else any British voice, else none (the device default). */
+export function jarvisVoice<V extends { name: string; lang: string }>(voices: V[]): V | undefined {
+  const gb = voices.filter((v) => /^en[-_]GB/i.test(v.lang));
+  return (
+    gb.find((v) => /daniel|uk english male|ryan|george|thomas|arthur|oliver|male/i.test(v.name) && !/female/i.test(v.name)) ??
+    gb.find((v) => !/female|hazel|libby|sonia|serena|kate|stephanie/i.test(v.name)) ??
+    gb[0]
+  );
+}
+
+/** Apply the chosen voice, speed and pitch to an utterance. */
+function applyVoice(u: any, w: Window & typeof globalThis): void {
+  const p = loadPrefs();
+  u.lang = w.navigator.language || "en-US";
+  u.rate = p.rate;
+  u.pitch = p.pitch;
+  try {
+    const voices = w.speechSynthesis.getVoices?.() ?? [];
+    // Your pick from Settings; otherwise a British voice, like Marvel's JARVIS, when this device has one.
+    const v = p.voiceName ? voices.find((x) => x.name === p.voiceName) : jarvisVoice(voices);
+    if (v) {
+      u.voice = v;
+      u.lang = v.lang;
+    }
+  } catch {
+    /* keep the device's default voice */
+  }
+}
+
+// v1.18 natural voice: the dashboard registers a fetcher (WAV from the server); null/failure = use the device voice.
+type NaturalSpeaker = (text: string) => Promise<Blob | null>;
+let naturalSpeaker: NaturalSpeaker | null = null;
+let currentAudio: HTMLAudioElement | null = null;
+export function setNaturalSpeaker(fn: NaturalSpeaker | null): void {
+  naturalSpeaker = fn;
+}
+
+/** Plays the natural voice. Resolves true/false when finished/cancelled, or null if it couldn't play (fall back). */
+async function speakNatural(text: string, maxChars: number): Promise<boolean | null> {
+  if (!naturalSpeaker || typeof Audio === "undefined") return null;
+  const gen = speechGen;
+  const said = speakableText(text, maxChars);
+  if (!said) return null;
+  setSpeaking(true);
+  const blob = await naturalSpeaker(said).catch(() => null);
+  if (speechGen !== gen) return false; // cancelled while fetching
+  if (!blob) {
+    setSpeaking(false);
+    return null;
+  }
+  const url = URL.createObjectURL(blob);
+  return new Promise((resolve) => {
+    const audio = new Audio(url);
+    currentAudio = audio;
+    const end = (ok: boolean | null) => {
+      if (currentAudio === audio) currentAudio = null;
+      URL.revokeObjectURL(url);
+      if (ok !== null || speechGen !== gen) setSpeaking(false);
+      resolve(speechGen !== gen ? false : ok);
+    };
+    audio.onended = () => end(true);
+    audio.onpause = () => (audio.ended ? null : end(false));
+    audio.onerror = () => end(null);
+    audio.play().catch(() => end(null)); // e.g. autoplay blocked: the device voice takes over
+  });
+}
+
 export function cancelSpeech(w: Window & typeof globalThis = window): void {
+  speechGen++;
+  setSpeaking(false);
+  try {
+    currentAudio?.pause();
+  } catch {
+    /* ignore */
+  }
+  currentAudio = null;
   try {
     w.speechSynthesis?.cancel();
   } catch {
@@ -277,14 +491,103 @@ export function unlockSpeech(w: Window & typeof globalThis = window): void {
   }
 }
 
+/** Split speech into sentence-sized pieces: some browsers silently stop a single long utterance after ~15 s. */
+export function speechChunks(text: string, max = 220): string[] {
+  const out: string[] = [];
+  for (const sentence of text.match(/[^.!?]+[.!?]*\s*/g) ?? []) {
+    let s = sentence.trim();
+    while (s.length > max) {
+      const cut = s.lastIndexOf(" ", max) > 0 ? s.lastIndexOf(" ", max) : max;
+      out.push(s.slice(0, cut).trim());
+      s = s.slice(cut).trim();
+    }
+    if (!s) continue;
+    if (out.length && out[out.length - 1].length + s.length + 1 <= max) out[out.length - 1] += " " + s;
+    else out.push(s);
+  }
+  return out;
+}
+
+/** Voice chat: read a reply aloud and resolve when it has FINISHED (or was cancelled), so listening can resume.
+ *  A timer per piece guards against browsers that never fire `onend`. */
+export async function speakAndWait(text: string, w: Window & typeof globalThis = window, maxChars = 1500): Promise<boolean> {
+  if (loadPrefs().natural && naturalSpeaker) {
+    const ok = await speakNatural(text, maxChars);
+    if (ok !== null) return ok;
+  }
+  return speakWithDevice(text, w, maxChars);
+}
+
+function speakWithDevice(text: string, w: Window & typeof globalThis, maxChars: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let pieces: string[];
+    try {
+      if (!detectCaps(w).speechSynthesis) return resolve(false);
+      pieces = speechChunks(speakableText(text, maxChars));
+      if (!pieces.length) return resolve(false);
+      w.speechSynthesis.cancel();
+    } catch {
+      return resolve(false);
+    }
+    let i = 0;
+    let done = false;
+    const gen = speechGen;
+    const finish = (ok: boolean) => {
+      if (!done) {
+        done = true;
+        setSpeaking(false);
+        resolve(ok);
+      }
+    };
+    setSpeaking(true);
+    const next = () => {
+      if (done) return;
+      if (speechGen !== gen) return finish(false); // cancelled
+      if (i >= pieces.length) return finish(true);
+      const piece = pieces[i++];
+      const u = new (w as any).SpeechSynthesisUtterance(piece);
+      applyVoice(u, w);
+      let advanced = false;
+      const guard = setTimeout(() => go(), 4000 + piece.length * 90);
+      const go = () => {
+        if (advanced) return;
+        advanced = true;
+        clearTimeout(guard);
+        next();
+      };
+      u.onend = go;
+      u.onerror = (e: { error?: string }) => {
+        clearTimeout(guard);
+        advanced = true;
+        // "interrupted"/"canceled": the user tapped to talk or ended voice chat
+        finish(e?.error === "interrupted" || e?.error === "canceled" ? false : i >= pieces.length);
+      };
+      try {
+        w.speechSynthesis.speak(u);
+      } catch {
+        clearTimeout(guard);
+        finish(false);
+      }
+    };
+    next();
+  });
+}
+
 export function speak(text: string, w: Window & typeof globalThis = window): boolean {
+  if (loadPrefs().natural && naturalSpeaker && speakableText(text)) {
+    cancelSpeech(w);
+    void speakAndWait(text, w, 600); // natural voice, or the device voice if it can't play
+    return true;
+  }
   try {
     if (!detectCaps(w).speechSynthesis) return false;
     const t = speakableText(text);
     if (!t) return false;
     w.speechSynthesis.cancel();
     const u = new (w as any).SpeechSynthesisUtterance(t);
-    u.lang = w.navigator.language || "en-US";
+    applyVoice(u, w);
+    u.onend = u.onerror = () => setSpeaking(false);
+    setSpeaking(true);
     w.speechSynthesis.speak(u);
     return true;
   } catch {

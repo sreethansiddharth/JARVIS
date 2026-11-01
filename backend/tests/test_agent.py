@@ -215,7 +215,12 @@ def test_system_prompt_and_only_read_tools_offered(settings):
                                           "create_folder", "write_file", "move_path", "rename_path", "delete_path",
                                           "remember", "forget", "recall", "git_status", "git_init", "git_add", "git_commit",
                                           "create_project", "draft_report", "draft_whatsapp", "draft_email",
-                                          "run_tasks"}  # v1.7; its internal start_task_batch is never offered
+                                          "run_tasks",  # v1.7; its internal start_task_batch is never offered
+                                          "build_with_claude",  # v1.8
+                                          "add_reminder", "list_reminders", "cancel_reminder",  # v1.13
+                                          "list_pending_approvals", "plan_checkin",  # v1.14
+                                          "study_list_documents", "study_ask", "study_quiz", "study_quiz_answer",
+                                          "study_ingest", "study_delete"}  # v1.16
     assert "JARVIS" in system and "never claim" in system.lower()
 
 
@@ -226,3 +231,13 @@ def test_non_read_tool_is_refused_by_registry(settings, tmp_path):
                       prepare=lambda ctx: None))
     res = reg.execute("danger", {}, ToolContext(tmp_path, None))
     assert res["ok"] is False and not ran
+
+
+def test_voice_chat_gets_a_spoken_reply_style(settings):
+    llm = FakeLLM([LLMResponse(text="a"), LLMResponse(text="b"), LLMResponse(text="c")])
+    with make_client(settings, llm) as c:
+        assert c.post("/api/chat", json={"message": "hi", "input": "conversation"}, headers=H).status_code == 200
+        assert c.post("/api/chat", json={"message": "hi", "input": "voice"}, headers=H).status_code == 200
+        assert c.post("/api/chat", json={"message": "hi", "input": "shout"}, headers=H).status_code == 422
+    assert "VOICE CHAT" in llm.seen[0][2] and "READ ALOUD" in llm.seen[0][2]
+    assert "VOICE CHAT" not in llm.seen[1][2]  # a single dictated message is answered normally
