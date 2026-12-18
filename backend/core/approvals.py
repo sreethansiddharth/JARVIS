@@ -244,6 +244,8 @@ class ApprovalService:
         factory = str(project_id or "").startswith("factory:")  # v1.6: proposed by an Agent Factory run
         crew = str(project_id or "").startswith("task:")  # v1.7: proposed by a Task Crew agent
         claude = str(project_id or "").startswith("claude:")  # v1.8: asked for by a Claude Code session
+        if str(project_id or "").startswith("upgrade:"):  # v1.19: an AI Radar upgrade of JARVIS itself
+            return "AI Radar: JARVIS upgrade"
         if str(project_id or "").startswith("mcp:"):  # v1.17: asked for by an outside agent over MCP
             return f"MCP: {agent_id}"
         sql = ("SELECT name FROM factory_agents WHERE id = ?" if factory else

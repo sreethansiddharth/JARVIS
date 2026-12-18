@@ -149,7 +149,7 @@ def _setup(doc: str):
     llm = make_llm(settings)
     if llm is None:
         sys.exit("No AI model configured in .env.")
-    model = settings.groq_model if settings.jarvis_llm_provider == "groq" else settings.gemini_model
+    model = settings.llm_model
     return store, matches[0], PatientLLM(llm), f"{settings.jarvis_llm_provider}:{model}"
 
 

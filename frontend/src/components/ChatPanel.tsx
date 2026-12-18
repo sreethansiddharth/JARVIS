@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage } from "../lib/api";
+import type { AnswerReview, ChatMessage } from "../lib/api";
 import Markdown from "../lib/markdown";
 import { cancelSpeech, loadPrefs, setVoiceChatOpen, speakAndWait, unlockSpeech } from "../lib/voice";
 import VoiceButton, { type VoiceDeps } from "./VoiceButton";
@@ -16,6 +16,36 @@ interface Props {
   voiceDeps?: Partial<VoiceDeps>;
   /** v1.18: thumbs up / down on a reply (a thumbs-down reason steers later replies). */
   onRate?: (reply: string, rating: 1 | -1, comment: string) => Promise<unknown>;
+}
+
+/** v1.20: "Checked by a second model" under a reply, with what it fixed. */
+function Review({ review }: { review: AnswerReview }) {
+  const short = (m?: string) => (m ?? "").split("/").pop() || "another model";
+  if (review.status === "unchecked") {
+    return <p className="mt-1.5 text-xs text-muted">Not double-checked ({review.reason ?? "the checker was busy"}).</p>;
+  }
+  const issues = review.issues ?? [];
+  const label =
+    review.status === "fixed"
+      ? `✓ Checked by ${short(review.verifier)}: ${issues.length} fix${issues.length === 1 ? "" : "es"} applied`
+      : `✓ Checked by ${short(review.verifier)}`;
+  if (!issues.length) return <p className="mt-1.5 text-xs text-accent">{label}</p>;
+  return (
+    <details className="mt-1.5 text-xs">
+      <summary className="cursor-pointer text-accent">{label}</summary>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
+        {issues.map((i, k) => (
+          <li key={k}>
+            {i.problem}
+            {i.fix ? ` → ${i.fix}` : ""}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-muted">
+        Drafted by {short(review.thinker)}, checked by {short(review.verifier)}, final answer by {short(review.finalizer || review.thinker)}.
+      </p>
+    </details>
+  );
 }
 
 /** 👍 / 👎 under a reply; a thumbs down asks (optionally) what was wrong. */
@@ -223,6 +253,7 @@ export default function ChatPanel({ messages, loading, error, onSend, wakeSignal
                     ))}
                   </div>
                 )}
+                {m.role === "assistant" && m.review && <Review review={m.review} />}
                 {m.role === "assistant" && onRate && <Rate key={m.content} reply={m.content} onRate={onRate} />}
               </div>
             </div>

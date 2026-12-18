@@ -304,6 +304,119 @@ Limits and settings: 3 projects at once; `JARVIS_CLAUDE_MAX_TURNS` (default 300)
 
 API: `GET/POST /api/claude/projects`, `GET /api/claude/projects/{id}`, `POST /api/claude/projects/{id}/start|cancel|message`, `GET /api/claude/questions`, `POST /api/claude/questions/{id}/answer`.
 
+## A brain that runs on this PC (v1.22)
+
+JARVIS can now think with an open model running on your own laptop (through [Ollama](https://ollama.com)), with no API, no key and no
+account. Nothing you say, and none of your mail, messages or files, leaves the PC. The internet still works: web search and the AI
+Radar are JARVIS's own tools, not the model's.
+
+**What this is, and isn't.** Training a brain from scratch would take thousands of GPUs, so it isn't possible. What JARVIS uses is a
+small open model that someone else trained. It runs here, and JARVIS supplies the memory, tools, safety rules and personality around it.
+
+**Measured on this laptop** (Core 7 150U, 15.7 GB RAM, no GPU) with `qwen3.5:4b`:
+
+| | Time |
+|---|---|
+| A normal reply once it's warmed up | about 10 seconds |
+| The first message of a session, or the first time you use a new area (e.g. AI Radar) | about 40 seconds (it re-reads JARVIS's 3,000-token instructions once) |
+| Writing speed | about 6 words per second |
+
+**What you give up.** A 4-billion-parameter model is far weaker than the 120-billion models the APIs offered. The persona, tool calls and
+structured answers worked in testing, but it slips on facts and logic (it once called 22:16 "a few minutes past nine in the evening").
+Because the same small model would only check itself, "Think, verify, finalize" is off for the local brain (`JARVIS_ANSWER_CHECK=always` forces it).
+
+**Switch.** The model is already installed (`ollama pull qwen3.5:4b`).
+- `powershell -ExecutionPolicy Bypass -File "C:\Users\sreet\Downloads\Nexus\jarvis\scripts\use_local_brain.ps1"`
+- Back to an online provider: add `-Back groq` (or `gemini`, `freellmapi`).
+- A bigger local model: `ollama pull qwen3.5:9b`, then `-Model qwen3.5:9b`. It is smarter and about twice as slow, and needs about 7 GB of free RAM.
+
+**Still using Groq (if a Groq key is set):** voice input (Whisper), the natural voice and Prompt Guard. They aren't part of the model.
+Local replacements aren't built yet.
+
+**How it stays fast on a CPU.** Ollama only re-reads what changed since the last message, and only if everything before it is identical.
+So for the local brain JARVIS keeps its instructions fixed, puts the clock in your message instead of in the instructions, replays the
+conversation exactly as the model saw it, and only ever adds tools within a chat. If a request would not fit the model's memory, it
+is refused or shrunk with a clear message, never silently cut.
+
+## FreeLLMAPI instead of Groq (v1.21)
+
+JARVIS can use [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) as its model provider (`JARVIS_LLM_PROVIDER=freellmapi`).
+It's a router you run yourself that stacks the free tiers of dozens of providers behind one OpenAI-style endpoint, with far
+bigger free limits than Groq's 8,000 tokens a minute.
+
+**Is it genuine?** Yes. It's an MIT-licensed project with an established maintainer, many contributors and daily releases. I read
+the code that talks to the maintainer's server (freellmapi.co): it only downloads a signed model catalog and checks a premium
+licence key. Your prompts are not sent there. It runs on your PC and forwards your requests only to the providers you added keys for.
+
+**Which model?** By the router's own catalog (snapshot 2026.11.04), the smartest models are GLM-5.3 and **Qwen3.8-Max**
+(intelligence rank 17 of 444). GLM-5.3's free tier allows 1 request a minute, which JARVIS's tool loop would hit at once.
+Qwen3.8-Max has tool calling, a 1M-token context and about 1M free tokens a day, so it's the default:
+`FREELLMAPI_MODEL=qwen/qwen3.8-max:free`. (`auto:smart` lets the router pick the smartest model that currently works.)
+
+**Set it up** (FreeLLMAPI is already installed from source in `Nexus/freellmapi-main/freellmapi-main`, listening only on this PC)
+1. Start it: `scripts\start_freellmapi.bat`. It must be running whenever JARVIS uses it (Groq answers if it isn't).
+2. Open http://localhost:3001, create your account, then **Keys** and add a key for the provider that serves your model
+   (Qwen3.8-Max is listed under xKiro).
+3. Copy the **unified key** from the Keys page, then run `powershell -ExecutionPolicy Bypass -File scripts\use_freellmapi.ps1`.
+   It asks for the key in a hidden prompt and sets `FREELLMAPI_API_KEY` and `JARVIS_LLM_PROVIDER=freellmapi` in `.env`.
+   (`-Back` returns to Groq.)
+4. Restart JARVIS. The model name shows in the System HUD.
+
+*How it was installed:* `npm ci --ignore-scripts`, then `npm rebuild better-sqlite3` (the one native addon it needs), `npm run build`,
+and a `.env` with a random encryption key and **`HOST=127.0.0.1`**. Its default is to listen on every network interface, which you
+don't want for a service holding your provider keys. It officially supports Node 20-24 and this PC has Node 25, so if something
+misbehaves, that is the first suspect.
+
+**Privacy: please read.** With Groq, your prompts go to one company. With FreeLLMAPI they go to *whichever providers you added keys
+for*, and several of the highest-ranked free models come from small gateways I can't vet. JARVIS puts your memories and the
+snippets of emails, messages and files it reads into prompts. FreeLLMAPI's own terms review covers whether proxying is allowed,
+not whether providers keep or train on prompts. So add only providers you trust with that data, and disable any anonymous or
+community ones (such as AI Horde) on the Keys / Fallback Chain pages.
+
+**What stays on Groq:** voice input (Whisper), Prompt Guard and the natural voice need `GROQ_API_KEY`. The verifier and finalizer of
+"Think, verify, finalize" also use Groq when it's set, so all three models differ. If FreeLLMAPI is down, out of quota or can't
+serve a request, Groq answers instead; the Activity log shows `llm_fallback`. A wrong unified key is *not* hidden by this: you get a clear
+error. Turn the backup off with `FREELLMAPI_FALLBACK_TO_GROQ=false`.
+
+## Think, verify, finalize (v1.20)
+
+Each real question is now answered by three models:
+
+| Step | Model | What it does |
+|---|---|---|
+| Think | `openai/gpt-oss-120b` | Drafts the answer, using tools |
+| Verify | `qwen/qwen3.8-27b` | A different model family; checks facts, maths, logic, missed parts, and claims the tools don't support |
+| Finalize | `openai/gpt-oss-20b` | Writes the final answer with the fixes, in JARVIS's voice |
+
+- Under the reply you'll see **"✓ Checked by qwen3.8-27b"**; tap it to see what was fixed.
+- The check adds about 1–3 seconds.
+- Greetings, one-liners and replies that put up an approval card skip it.
+- Settings in `.env`:
+  - `JARVIS_ANSWER_CHECK=auto|always|off`
+  - `GROQ_VERIFIER_MODEL`
+  - `GROQ_FINALIZER_MODEL`
+- On Groq, each model has its own rate limit, so the extra calls don't eat into the main model's limit.
+
+## Workspace UI and AI Radar (v1.19)
+
+**The new look:**
+- A left sidebar: Dashboard, Chat, Memory, Projects, Study, AI Radar, Coding, Agents, Workflows, Brain, Settings.
+- The overview:
+  - the JARVIS core with the command bar (Ctrl+K jumps to it);
+  - this PC's CPU, memory, GPU and network;
+  - suggested commands and the activity center.
+- The System HUD on the right: the model, the agents, everything waiting for your approval, and STOP AI. STOP AI silences JARVIS and turns the brain's kill switch on.
+
+**AI Radar** (sidebar → AI Radar, or ask "any new AI updates?"):
+- **What it reads:** new arXiv and Hugging Face papers, OpenAI / Google DeepMind / Google AI / Hugging Face news, and patent searches. It runs every morning after 08:00 or when you press Scan now.
+- **What you get:** for each item, a gist, what it would do for JARVIS, effort and risk.
+- **Building one into JARVIS:**
+  1. **Build into JARVIS** puts a card in Approvals with the exact brief. Read it, tick "I've read the exact content", approve.
+  2. Claude Code builds it on a separate git branch (`upgrade/<id>`). It can't browse, can't touch `.env` or `data/`, and can only run tests.
+  3. JARVIS runs the tests itself, then a **second card** shows the test results and the full diff.
+  4. Approve to merge (your code must have no uncommitted changes), then restart JARVIS. Reject and the branch is deleted.
+- **Needs:** the Claude Agent SDK (`pip install -r requirements-claude.txt`) and your Claude sign-in. JARVIS's folder must be a git repository (it is).
+
 ## Research upgrades (v1.18)
 
 These come from the "AI Research Master Database" paper catalogue.
@@ -578,3 +691,11 @@ API (all under auth): `/api/factory/templates|status|kill-switch`, `/api/factory
 - **Crash restart lives in the launcher,** not in Task Scheduler: an experiment with throwaway tasks showed Task Scheduler's "restart on failure" does not fire when the action exits non-zero (exit codes 1 and -1, one run each over 150 s).
 - **Not verified:** an actual Windows log-off/reboot (the sandbox cannot do that here). Verified instead: the task is registered with an At-log-on trigger for your user, starting the registered task brings the server up, and the other behaviours above.
 - **Project Builder decisions (v1.4):** (a) Plan approval is the single batch approval and is executed by the builder itself (creating the folder, `PLAN.json`, `.gitignore`, `git init`, first commit) and logged as `project_plan_approved`; every later write, commit, merge and install goes through the normal approval gate with code-assigned tiers. (b) Installs are Tier 2 but forced into Safe mode because they use the network. (c) Merges are Tier 3 (Safe, one at a time) as a stricter reading of "ask before git". (d) One chain of branches: each `version/<folder>` branches from the previous one so later versions can see earlier files, `integration/final` follows, and each is merged into `main` separately. (e) Checks execute model-written code on your machine *after* you approved the files; they are not sandboxed beyond the whitelist, the working folder, the timeout and a stripped environment, so review the files you approve. (f) Agents run sequentially (simpler to reason about and to keep within the budget). (g) After a restart a running build stays paused until you press Resume; a half-finished version is restarted from its existing files. (h) Not built: routing to an external coding tool, optional `.docx` export of the project report.
+
+## PC actions (v1.23)
+
+JARVIS can open apps, saved websites and folders on **this laptop** when you ask ("open Spotify", "open YouTube", "open my project in VS Code").
+
+- **Only from a list.** `data/pc_actions.json` names the apps and sites JARVIS may open. Build it once with `powershell -ExecutionPolicy Bypass -File scripts\make_pc_actions.ps1` (add `-DryRun` to preview), then edit it by hand to add or remove entries. JARVIS cannot edit this file. Anything not on the list is refused; websites are opened by saved name, never by address; folders must be inside the workspace or `JARVIS_EXTRA_FOLDERS`; files are never opened.
+- **Every action is approved on the laptop screen.** Each shows an approval card (Tier 3, one at a time). Typing or saying "approve" does not count, and a card can't be approved from your phone (the phone can still reject it). Cards proposed after JARVIS read outside content (a web page, email or WhatsApp message) need the "I've read the exact content" tick.
+- **Not included:** running commands, typing or clicking in apps, closing apps, installing or deleting anything. Not available in cloud mode.

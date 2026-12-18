@@ -9,7 +9,7 @@ from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.18.0"
+VERSION = "1.22.0"
 
 
 class ConfigError(Exception):
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
         env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", case_sensitive=False
     )
 
-    # Which model provider answers chat, plans and builds projects: "gemini" (default) or "groq".
+    # Which model provider answers chat, plans and builds projects: "gemini" (default), "groq", "freellmapi" or "local".
     jarvis_llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = ""
@@ -30,6 +30,21 @@ class Settings(BaseSettings):
     groq_stt_model: str = "whisper-large-v3-turbo"  # Groq speech-to-text model for voice input
     # gpt-oss models on Groq: low/medium/high. Reasoning tokens count toward the free tier's 8000 tokens/minute.
     groq_reasoning_effort: str = "low"
+    # v1.21 FreeLLMAPI: a router YOU run (github.com/tashfeenahmed/freellmapi) that stacks many providers' free tiers.
+    # Needs its unified key. The default model is the top of its catalog that has tools and a usable free quota.
+    freellmapi_api_key: str = ""
+    freellmapi_base_url: str = "http://127.0.0.1:3001/v1"
+    freellmapi_model: str = "qwen/qwen3.8-max:free"
+    freellmapi_verifier_model: str = "auto:smart"  # only used when there is no Groq key for the verifier (v1.20)
+    freellmapi_finalizer_model: str = "auto:fast"
+    freellmapi_fallback_to_groq: bool = True
+    # v1.22 LOCAL brain: an open model running on THIS PC through Ollama. No API, no key, nothing leaves the PC.
+    local_base_url: str = "http://127.0.0.1:11434"
+    local_model: str = "qwen3.5:4b"  # tested best for tool use on this CPU (a dense Qwen3 4B reused its cache but called tools badly)
+    local_num_ctx: int = 8192  # the model's working memory in tokens (more = slower and more RAM)
+    local_num_predict: int = 768  # longest reply, in tokens
+    local_keep_alive: str = "2h"  # keep the model loaded between messages (a reload costs 10-60 s)
+  # answer with Groq when FreeLLMAPI is down or out of quota
     jarvis_token_hash: str
     jarvis_workspace: Path
     jarvis_host: str = "127.0.0.1"
@@ -83,6 +98,11 @@ class Settings(BaseSettings):
     jarvis_brain_daily_calls: int = 40  # model calls per day, all runs together
     jarvis_brain_daily_tokens: int = 200000  # ESTIMATED tokens per day (provider token counts aren't available)
     # --- v1.17 ---
+    # v1.20 think -> verify -> finalize: auto (substantial answers), always, or off
+    jarvis_answer_check: str = "auto"
+    groq_verifier_model: str = "qwen/qwen3.8-27b"  # a different model family checks the draft
+    groq_finalizer_model: str = "openai/gpt-oss-20b"  # a third model writes the final answer
+    jarvis_prompt_budget_chars: int = 22000  # v1.19 (Groq): bigger requests offer only the tools needed
     jarvis_injection_guard: bool = True  # v1.18: score untrusted tool output with Prompt Guard 2 (needs GROQ_API_KEY)
     jarvis_router_log: bool = False  # opt-in: log requests + chosen tools locally, for training a small router model
     jarvis_log_dir: Path = Path("./data/logs")
@@ -118,9 +138,30 @@ class Settings(BaseSettings):
     @classmethod
     def _provider(cls, v: str) -> str:
         v = (v or "gemini").strip().lower()
-        if v not in ("gemini", "groq"):
-            raise ValueError("must be 'gemini' or 'groq'")
+        if v not in ("gemini", "groq", "freellmapi", "local"):
+            raise ValueError("must be 'gemini', 'groq', 'freellmapi' or 'local'")
         return v
+
+    @field_validator("local_base_url")
+    @classmethod
+    def _local_url(cls, v: str) -> str:
+        v = (v or "").strip().rstrip("/")
+        scheme, _, rest = v.partition("://")
+        host = rest.split("/", 1)[0].rsplit(":", 1)[0].strip("[]").lower()
+        if scheme == "https" or (scheme == "http" and host in ("127.0.0.1", "::1", "localhost")):
+            return v
+        raise ValueError("must start with https:// (plain http only for 127.0.0.1 / localhost)")
+
+    @field_validator("freellmapi_base_url")
+    @classmethod
+    def _freellmapi_url(cls, v: str) -> str:
+        # the unified key travels in this request: plain http only to this PC
+        v = (v or "").strip().rstrip("/")
+        scheme, _, rest = v.partition("://")
+        host = rest.split("/", 1)[0].rsplit(":", 1)[0].strip("[]").lower()
+        if scheme == "https" or (scheme == "http" and host in ("127.0.0.1", "::1", "localhost")):
+            return v if v.endswith("/v1") else v + "/v1"
+        raise ValueError("must start with https:// (plain http only for 127.0.0.1 / localhost)")
 
     @field_validator("jarvis_host")
     @classmethod
@@ -178,22 +219,28 @@ class Settings(BaseSettings):
     # ---- the active model provider ----
     @property
     def llm_provider_label(self) -> str:
-        return "Groq" if self.jarvis_llm_provider == "groq" else "Gemini"
+        return {"groq": "Groq", "freellmapi": "FreeLLMAPI", "local": "Local (Ollama)"}.get(self.jarvis_llm_provider, "Gemini")
 
     @property
     def llm_api_key(self) -> str:
-        return self.groq_api_key if self.jarvis_llm_provider == "groq" else self.gemini_api_key
+        return {"groq": self.groq_api_key, "freellmapi": self.freellmapi_api_key, "local": ""}.get(
+            self.jarvis_llm_provider, self.gemini_api_key)
 
     @property
     def llm_model(self) -> str:
-        return self.groq_model if self.jarvis_llm_provider == "groq" else self.gemini_model
+        return {"groq": self.groq_model, "freellmapi": self.freellmapi_model, "local": self.local_model}.get(
+            self.jarvis_llm_provider, self.gemini_model)
 
     @property
     def llm_configured(self) -> bool:
+        if self.jarvis_llm_provider == "local":  # no key: the model just has to be named
+            return bool(self.local_model)
         return bool(self.llm_api_key and self.llm_model)
 
     @property
     def llm_env_hint(self) -> str:
+        if self.jarvis_llm_provider == "local":
+            return "LOCAL_MODEL in .env (JARVIS_LLM_PROVIDER=local) and run: ollama pull <that model>"
         p = self.jarvis_llm_provider.upper()
         return f"{p}_API_KEY and {p}_MODEL in .env (JARVIS_LLM_PROVIDER={self.jarvis_llm_provider})"
 

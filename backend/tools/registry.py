@@ -25,6 +25,7 @@ class ToolContext:
     memory: Any = None  # MemoryStore (v0.6)
     extra_roots: tuple = ()  # folders outside the workspace the owner allowed for file tools (JARVIS_EXTRA_FOLDERS)
     blocked_roots: tuple = ()  # never touched by file tools, even inside an allowed folder (JARVIS's own code/data)
+    pc_actions_file: Path | None = None  # owner-edited list of apps/sites JARVIS may open (tools/pc_actions.py)
 
     def path(self, raw: str) -> Path:
         """Sandboxed path for the file tools: the workspace, or a full path inside an allowed extra folder."""
@@ -161,7 +162,7 @@ class ToolRegistry:
 
 
 def build_default_registry(search_fn: Callable[[str, int], list[dict]] | None = None,
-                           phone_country_code: str = "", whatsapp=None) -> ToolRegistry:
+                           phone_country_code: str = "", whatsapp=None, pc_actions: bool = False) -> ToolRegistry:
     from . import (file_writes, files, git_tools, installs, memory_tools, messaging, project_git, projects, reports,
                    system, web)
 
@@ -169,4 +170,9 @@ def build_default_registry(search_fn: Callable[[str, int], list[dict]] | None = 
     for t in (*files.TOOLS, *file_writes.WRITE_TOOLS, *memory_tools.TOOLS, *git_tools.TOOLS, *projects.TOOLS, *reports.TOOLS, *installs.TOOLS, *project_git.TOOLS, *system.TOOLS, *web.make_tools(search_fn),
               *messaging.make_tools(phone_country_code, whatsapp)):
         reg.register(t)
+    if pc_actions:  # v1.23: only on the laptop itself, never in cloud mode
+        from . import pc_actions as _pc
+
+        for t in _pc.make_tools():
+            reg.register(t)
     return reg

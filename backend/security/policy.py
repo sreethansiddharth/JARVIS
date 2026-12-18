@@ -18,6 +18,7 @@ from typing import Iterable
 MAX_BATCH_ACTIONS = 50
 MEMORY_OPS = ('remember', 'forget')
 TASK_OPS = ('start_tasks',)  # v1.7: starting a Task Crew list (each change its agents make is approved on its own)
+PC_OPS = ('open_app', 'open_website', 'open_folder')  # opening things on this laptop: always Tier 3, one approval each
 MESSAGE_OPS = ('send_message',)  # sending to another person: always Tier 3 / Safe mode, never auto-approved
 # Project-scoped operations that need no per-file depth rule. git_init/create_project are Tier 1 (new things in
 # a project); git add/commit are Tier 2 (changes inside a project repo).
@@ -124,6 +125,8 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
         bump(3, "changes long-term memory")
     elif op in MESSAGE_OPS:
         bump(3, "sends a message to another person")
+    elif op in PC_OPS:
+        bump(3, "opens something on this PC")
     elif op in TASK_OPS:
         tier = 2  # memory writes are always Safe mode: one approval each
     elif op in ("delete", "move", "rename", "merge"):
@@ -133,10 +136,10 @@ def classify(prepared, workspace: Path, sensitive_folders: Iterable[Path] = (),
     if op in PROJECT_OPS:
         tier = max(tier, PROJECT_OPS[op])
 
-    if not prepared.paths and op not in MEMORY_OPS and op not in MESSAGE_OPS and op not in TASK_OPS:
+    if not prepared.paths and op not in MEMORY_OPS and op not in MESSAGE_OPS and op not in TASK_OPS and op not in PC_OPS:
         bump(3, "no target path")
 
-    for raw in prepared.paths:
+    for raw in (prepared.paths if op not in PC_OPS else ()):  # PC actions: already Tier 3, folder checked by the tool
         p = Path(raw).resolve()
         try:
             rel = p.relative_to(workspace)

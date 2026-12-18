@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -27,7 +28,7 @@ from ..brain.store import BrainStore
 from ..core.config import PROJECT_ROOT, VERSION, Settings, load_settings_or_exit
 from ..core.db import connect, init_db
 from ..core.events import EventHub
-from ..core.llm import make_llm
+from ..core.llm import make_check_llms, make_llm
 from ..core.project_builder import ProjectBuilder
 from ..core.project_runtime import Runtime
 from ..core.projects import ProjectStore
@@ -48,7 +49,7 @@ from ..tools.registry import ToolContext, build_default_registry
 from .auth import require_auth, token_matches
 from .ratelimit import RateLimiter
 from .security import LoginGuard, client_ip, is_loopback, security_headers, ws_origin_allowed
-from .routes import activity, approvals, chat, brain as brain_routes, checkins as checkins_routes, mcp_gateway, study as study_routes, reminders as reminders_routes, claude_code as claude_routes, crew as crew_routes, gmail as gmail_routes, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
+from .routes import activity, approvals, chat, radar as radar_routes, brain as brain_routes, checkins as checkins_routes, mcp_gateway, study as study_routes, reminders as reminders_routes, claude_code as claude_routes, crew as crew_routes, gmail as gmail_routes, factory as factory_routes, memories, projects, settings as settings_routes, voice, whatsapp as wa_routes
 
 DEFAULT_DIST = PROJECT_ROOT / "frontend" / "dist"
 
@@ -65,7 +66,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
                project_llms: dict | None = None, check_runner=None, screenshot_fn=None, whatsapp=None,
                env_path: Path | None = None, factory_llm=None, factory_inline: bool = False, claude_run_fn=None,
                claude_open_editor=None, gmail=None, brain_scheduler: bool | None = None, pc_speak=None,
-               open_browser=None, claude_open_vscode=None, study_llm=None, injection_guard=None, tts=None) -> FastAPI:
+               open_browser=None, claude_open_vscode=None, study_llm=None, injection_guard=None, tts=None, radar_opts: dict | None = None, answer_check=None) -> FastAPI:
     if settings is None:  # loaded from .env, so a changed access token is saved back there
         settings = load_settings_or_exit()
         env_path = env_path or PROJECT_ROOT / ".env"
@@ -76,13 +77,14 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     redactor = Redactor()
     redactor.add_secret(settings.gemini_api_key)
     redactor.add_secret(settings.groq_api_key)
+    redactor.add_secret(settings.freellmapi_api_key)
     redactor.add_secret(settings.jarvis_token_hash)
     logger = ActivityLogger(settings.jarvis_log_dir, settings.jarvis_db_path, redactor)
     hub = EventHub()
     logger.add_listener(lambda entry: hub.publish({"type": "activity", "entry": entry}))
 
     if llm is None:
-        llm = make_llm(settings)
+        llm = make_llm(settings, logger=logger)
     memory = MemoryStore(settings.jarvis_db_path, logger)
     if transcriber is None:
         transcriber = make_transcriber(settings)
@@ -102,6 +104,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         wake = (wake_factory or WakeWordService)(on_wake=on_wake, logger=logger, threshold=settings.jarvis_wake_threshold)
     ctx = ToolContext(workspace=settings.jarvis_workspace, logger=logger, memory=memory,
                       extra_roots=tuple(settings.extra_folders),
+                      pc_actions_file=settings.jarvis_db_path.parent / "pc_actions.json",
                       blocked_roots=(PROJECT_ROOT, settings.jarvis_db_path, settings.jarvis_log_dir,
                                      settings.jarvis_db_path.parent / "whatsapp",
                                      settings.jarvis_db_path.parent / "projects",
@@ -126,7 +129,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             from ..tools.whatsapp_web import WhatsAppService
             whatsapp = WhatsAppService(settings.jarvis_db_path.parent / "whatsapp", settings.jarvis_whatsapp_daily_cap,
                                        logger=logger)
-        registry = build_default_registry(search_fn, settings.jarvis_phone_country_code, whatsapp)
+        registry = build_default_registry(search_fn, settings.jarvis_phone_country_code, whatsapp, pc_actions=True)
     project_store = ProjectStore(settings.jarvis_db_path)
     approval_service = ApprovalService(
         settings.jarvis_db_path, registry, ctx,
@@ -227,8 +230,43 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         from ..voice.tts import OrpheusTTS
 
         tts = OrpheusTTS(settings.groq_api_key, logger)
+
+    # v1.19 AI Radar: daily AI papers/news/patents -> gists -> (two approvals) Claude Code upgrades on a git branch
+    radar = None
+    if not settings.is_cloud:
+        from ..radar import service as radar_service
+
+        opts = dict(radar_opts or {})
+        claude_run = opts.pop("claude_run", None)
+        if claude_run is None and claude is not None and claude.available and radar_opts is None:
+            claude_run = claude.run_fn
+        local_brain = settings.jarvis_llm_provider == "local"  # one slow model: no automatic scans, small batches
+        for k, v in (("auto", not local_brain), ("per_scan", 4 if local_brain else 10), ("batch", 2 if local_brain else 10)):
+            opts.setdefault(k, v)
+        radar = radar_service.Radar(settings.jarvis_db_path, llm, logger, approval_service,
+                                    repo=opts.pop("repo", PROJECT_ROOT), data_dir=settings.jarvis_db_path.parent,
+                                    hub=hub, search_fn=search_fn, guard=injection_guard, claude_run=claude_run,
+                                    model=settings.jarvis_claude_model, **opts)
+        for t in radar_service.make_tools(radar):
+            registry.register(t)
+        approval_service.decision_hooks.append(radar.on_decision)
     if agent is not None:
         agent.conversations = conversations
+        if settings.jarvis_llm_provider == "groq":  # v1.19: stay under Groq's tokens-per-minute cap
+            agent.prompt_budget = settings.jarvis_prompt_budget_chars
+        elif settings.jarvis_llm_provider == "local":  # v1.22: stay inside the local model's working memory
+            agent.prompt_budget = int((settings.local_num_ctx - settings.local_num_predict) * 3 * 0.9)
+            agent.split_prompt = True  # keep the start of the prompt identical, so Ollama can reuse its cache
+            agent.compact_prompt = True
+        # v1.20 think -> verify -> finalize (the real server builds it from .env; tests pass their own)
+        # on a CPU, two more passes of the SAME small model cost minutes for little gain: local checks only when forced
+        local_skips = settings.jarvis_llm_provider == "local" and settings.jarvis_answer_check != "always"
+        if answer_check is None and env_path is not None and settings.jarvis_answer_check != "off" and not local_skips:
+            from ..core.answer_check import AnswerCheck
+
+            verifier, finalizer, names = make_check_llms(settings, logger)
+            answer_check = AnswerCheck(verifier, finalizer, logger, settings.jarvis_answer_check, names=names)
+        agent.answer_check = answer_check
         agent.feedback = feedback
         agent.injection_guard = injection_guard
 
@@ -243,6 +281,15 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
             wake.start()
         if brain is not None and (brain_scheduler if brain_scheduler is not None else env_path is not None):
             brain.start_scheduler()
+        if settings.jarvis_llm_provider == "local" and env_path is not None and hasattr(llm, "warm_up"):
+            def _warm() -> None:  # load the model, then have it read JARVIS's fixed instructions
+                llm.warm_up()
+                if agent is not None:
+                    agent.warm_up()
+
+            threading.Thread(target=_warm, daemon=True, name="local-model-warmup").start()
+        if radar is not None and env_path is not None:
+            radar.start_scheduler()
         if env_path is not None:  # the real server (tests call reminders.tick() themselves)
             reminders.start()
         logger.log("startup", "JARVIS started", version=VERSION, host=settings.jarvis_host,
@@ -259,6 +306,8 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
         factory.shutdown()
         if brain is not None:
             brain.stop_scheduler()
+        if radar is not None:
+            radar.stop_scheduler()
         reminders.stop()
         logger.log("shutdown", "JARVIS stopped")
 
@@ -326,6 +375,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
                       daily_tokens=settings.jarvis_brain_daily_tokens)
         brain.recover()
     app.state.brain = brain
+    app.state.radar = radar
     app.state.reminders = reminders
     app.state.study = study
     app.state.spoken_approvals = spoken_approvals
@@ -390,6 +440,40 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
 
         return {"tools": trifecta.audit(t.name for t in registry.all() if not t.internal)}
 
+    net_last: dict = {}
+
+    @app.get("/api/system", dependencies=[Depends(require_auth)])
+    def system_stats():
+        """v1.19 dashboard tiles: this PC's CPU, memory, GPU and network, plus the model and the agents."""
+        import time as _time
+
+        out: dict = {"cpu": None, "memory": None, "gpu": None, "network": None,
+                     "model": settings.llm_model or None,
+                     "provider": settings.llm_provider_label}
+        try:
+            import psutil
+
+            out["cpu"] = psutil.cpu_percent(interval=None)
+            out["memory"] = psutil.virtual_memory().percent
+            io, now = psutil.net_io_counters(), _time.monotonic()
+            if net_last:
+                dt = max(now - net_last["t"], 0.001)
+                out["network"] = round(((io.bytes_recv + io.bytes_sent) - net_last["b"]) / dt / 1024, 1)  # KB/s
+            net_last.update(t=now, b=io.bytes_recv + io.bytes_sent)
+        except Exception:  # noqa: BLE001 - psutil missing or blocked: the tiles show "-"
+            pass
+        out["gpu"] = "none"  # no CUDA GPU on this PC; JARVIS runs on hosted models
+        brain_s = app.state.brain.status() if app.state.brain is not None else None
+        out["agents"] = [
+            {"name": "Brain", "state": "n/a" if not brain_s else "stopped (kill switch)" if brain_s["killed"] else
+             "running" if brain_s["running"] else "on" if brain_s.get("enabled") else "off"},
+            {"name": "AI Radar", "state": ("scanning" if radar.status()["scanning"] else "standby") if radar else "n/a",
+             "detail": radar.meta("last_scan") or None if radar else None},
+            {"name": "Claude Code", "state": "ready" if claude is not None and claude.available else "not installed"},
+            {"name": "Wake word", "state": "listening" if wake and wake.status().get("running") else "off"},
+        ]
+        return out
+
     @app.get("/api/briefing", dependencies=[Depends(require_auth)])
     def briefing():
         return app.state.briefing.build()
@@ -400,7 +484,7 @@ def create_app(settings: Settings | None = None, llm=None, search_fn=None, front
     for r in (activity.router, chat.router, approvals.router, settings_routes.router, memories.router, voice.router, projects.router,
               wa_routes.router, factory_routes.router, crew_routes.router,
               claude_routes.router, gmail_routes.router, brain_routes.router,
-              reminders_routes.router, checkins_routes.router, study_routes.router):
+              reminders_routes.router, checkins_routes.router, study_routes.router, radar_routes.router):
         app.include_router(r, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.websocket("/ws")

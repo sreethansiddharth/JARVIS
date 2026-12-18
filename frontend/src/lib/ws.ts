@@ -1,14 +1,15 @@
 // WebSocket client with automatic reconnect (exponential backoff + jitter).
 // The token is sent as the first message, never in the URL.
 
-import type { ToolCallInfo } from "./api";
+import type { AnswerReview, ToolCallInfo } from "./api";
 
 export type WsEvent =
   | { type: "activity"; entry: { ts: string; type: string; message: string; data: Record<string, unknown> } }
   | { type: "approvals_changed" }
   | { type: "wake" } // the wake word was heard: may START listening, nothing more
   | { type: "claude"; session_id: string } // a Claude Code project changed (v1.8)
-  | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[]; conversation_id?: string };
+  | { type: "radar"; id?: string } // an AI Radar item or scan changed (v1.19)
+  | { type: "chat"; role: "assistant"; id: string; content: string; origin: string; tool_calls?: ToolCallInfo[]; conversation_id?: string; review?: AnswerReview | null };
 
 export const CLOSE_UNAUTHORIZED = 4401;
 export const BACKOFF_BASE_MS = 1000;

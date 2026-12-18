@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import App from "../src/App";
@@ -40,24 +40,42 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it("opens as one conversation with what's waiting above it, the briefing and the check-in question", async () => {
+it("opens the workspace overview: core + command bar, what's waiting in the HUD, the briefing and the check-in", async () => {
   serve();
   render(<App />);
-  expect(await screen.findByText("1 waiting for you")).toBeInTheDocument();
-  expect(screen.getByText(/just say "approve"/)).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "JARVIS core" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toMatch(/^Good (morning|afternoon|evening), Sir\.|^Still up, Sir\./);
   expect(await screen.findByText("How did the DBMS quiz go?")).toBeInTheDocument();
   expect(screen.getByText(/Good evening, sir/)).toBeInTheDocument();
+  const control = screen.getByRole("region", { name: "You stay in control" });
+  expect(await within(control).findByText(/Create folder/)).toBeInTheDocument();
   expect(screen.getAllByLabelText("Message")).toHaveLength(1); // only ONE chat (and mic) exists
   expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Stop AI" })).toBeInTheDocument();
+  expect(screen.getByText("CPU")).toBeInTheDocument();
 });
 
-it("switches to the HUD and remembers it", async () => {
+it("the sidebar opens the chat view (what's waiting above it) and memory", async () => {
   serve();
   render(<App />);
-  await screen.findByText("1 waiting for you");
-  await userEvent.click(screen.getAllByRole("button", { name: "HUD view" })[0]);
-  expect(screen.queryByText("1 waiting for you")).toBeNull();
-  expect(screen.getByText("M-01 / Control")).toBeVisible();
+  await screen.findByRole("region", { name: "JARVIS core" });
+  await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+  expect(await screen.findByText("1 waiting for you")).toBeInTheDocument();
+  expect(screen.getByText(/just say "approve"/)).toBeInTheDocument();
   expect(screen.getAllByLabelText("Message")).toHaveLength(1);
-  expect(localStorage.getItem("jarvis_layout")).toBe("hud");
+  await userEvent.click(screen.getByRole("button", { name: "Memory" }));
+  expect(await screen.findByRole("heading", { level: 1, name: "Memory" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Dashboard/ }));
+  expect(await screen.findByRole("region", { name: "JARVIS core" })).toBeInTheDocument();
+});
+
+it("Ctrl+K jumps to the command bar and Stop AI silences JARVIS and stops the brain", async () => {
+  serve();
+  render(<App />);
+  await screen.findByRole("region", { name: "JARVIS core" });
+  await userEvent.keyboard("{Control>}k{/Control}");
+  expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+  await userEvent.click(screen.getByRole("button", { name: "Stop AI" }));
+  const calls = (fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls;
+  await waitFor(() => expect(calls.some(([u, init]) => String(u).includes("/api/brain/kill") && init?.body === JSON.stringify({ on: true }))).toBe(true));
 });

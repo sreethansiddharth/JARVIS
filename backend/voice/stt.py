@@ -1,5 +1,5 @@
 """Server-side speech-to-text (v0.8): audio in, plain text out, via the model provider already used for chat
-(Gemini, or Whisper on Groq).
+(Whisper on Groq whenever a Groq key is set, otherwise Gemini).
 
 The transcript is only ever returned to the signed-in user (who sends it as an ordinary chat message). It never
 triggers actions by itself, and nothing here can approve anything.
@@ -116,6 +116,11 @@ class GroqTranscriber:
 def make_transcriber(settings) -> Transcriber | None:
     if not settings.llm_configured:
         return None
+    if settings.jarvis_llm_provider in ("freellmapi", "local"):  # voice input uses Groq's Whisper when a Groq key is set
+        return (GroqTranscriber(settings.groq_api_key, settings.groq_stt_model or "whisper-large-v3-turbo")
+                if settings.groq_api_key else None)
     if settings.jarvis_llm_provider == "groq":
+        return GroqTranscriber(settings.groq_api_key, settings.groq_stt_model or "whisper-large-v3-turbo")
+    if settings.groq_api_key:  # Gemini took about a minute per short clip; Whisper on Groq takes seconds
         return GroqTranscriber(settings.groq_api_key, settings.groq_stt_model or "whisper-large-v3-turbo")
     return GeminiTranscriber(settings.gemini_api_key, settings.gemini_model)

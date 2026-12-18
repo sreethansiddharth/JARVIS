@@ -186,7 +186,7 @@ def main(argv=None) -> None:
     from ..core.config import load_settings_or_exit
 
     s = load_settings_or_exit()
-    model = f"{s.jarvis_llm_provider}:{s.groq_model if s.jarvis_llm_provider == 'groq' else s.gemini_model}"
+    model = f"{s.jarvis_llm_provider}:{s.llm_model}"
     report = run(a.k, base_settings=s)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M}-safety.md"

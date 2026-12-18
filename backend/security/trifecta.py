@@ -35,6 +35,9 @@ LABELS: dict[str, frozenset[str]] = {
     "send_whatsapp": frozenset({OUTBOUND}),
     "draft_whatsapp": frozenset({OUTBOUND}), "draft_email": frozenset({OUTBOUND}),  # the user sends, but data goes out
     "build_with_claude": frozenset({OUTBOUND}),  # the idea goes to Claude
+    # v1.23 PC actions: opening listed things on this laptop; a website is a request that leaves the PC
+    "list_pc_actions": frozenset(), "open_app": frozenset(), "open_folder": frozenset(),
+    "open_website": frozenset({OUTBOUND}),
     # local changes (no data leaves the PC)
     "get_current_time": frozenset(), "create_folder": frozenset(), "write_file": frozenset(), "move_path": frozenset(),
     "rename_path": frozenset(), "delete_path": frozenset(), "remember": frozenset(), "forget": frozenset(),
@@ -42,6 +45,9 @@ LABELS: dict[str, frozenset[str]] = {
     "git_commit": frozenset(), "add_reminder": frozenset(), "cancel_reminder": frozenset(), "plan_checkin": frozenset(),
     "study_ingest": frozenset({UNTRUSTED}), "study_delete": frozenset(),
     "run_tasks": frozenset({PRIVATE, UNTRUSTED, OUTBOUND}),  # sub-agents get the normal tools
+    # v1.19 AI Radar: reads the internet (fixed sources); the brief goes to Claude; merging only changes local code
+    "ai_radar_updates": frozenset({UNTRUSTED}), "propose_jarvis_upgrade": frozenset({OUTBOUND}),
+    "radar_build_upgrade": frozenset({UNTRUSTED, OUTBOUND}), "radar_merge_upgrade": frozenset(),
 }
 
 

@@ -257,6 +257,14 @@ REASONING_EFFORT: contextvars.ContextVar[str] = contextvars.ContextVar("reasonin
 
 
 class GroqClient:
+    LABEL = "Groq"
+
+    def _unreachable(self, e: Exception) -> LLMError:
+        return LLMError(f"Could not reach {self.LABEL} ({type(e).__name__}). Check your connection.", 503)
+
+    def _error(self, status: int, body: str) -> LLMError:
+        return map_groq_error(status, body)
+
     def __init__(self, api_key: str, model: str, base_url: str = GROQ_BASE_URL, transport=None,
                  reasoning_effort: str = "") -> None:
         import httpx
@@ -280,9 +288,9 @@ class GroqClient:
         try:
             r = self._http.post("/chat/completions", json=body)
         except httpx.HTTPError as e:
-            raise LLMError(f"Could not reach Groq ({type(e).__name__}). Check your connection.", 503) from None
+            raise self._unreachable(e) from None
         if r.status_code != 200:
-            raise map_groq_error(r.status_code, r.text[:2000])
+            raise self._error(r.status_code, r.text[:2000])
         try:
             msg = r.json()["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError):
@@ -302,9 +310,9 @@ class GroqClient:
         try:
             r = self._http.post("/chat/completions", json=body)
         except httpx.HTTPError as e:
-            raise LLMError(f"Could not reach Groq ({type(e).__name__}). Check your connection.", 503) from None
+            raise self._unreachable(e) from None
         if r.status_code != 200:
-            raise map_groq_error(r.status_code, r.text[:2000])
+            raise self._error(r.status_code, r.text[:2000])
         try:
             content = r.json()["choices"][0]["message"].get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError):
@@ -312,11 +320,136 @@ class GroqClient:
         return _parse_json(content)
 
 
-def make_llm(settings, model: str | None = None) -> LLMClient | None:
+# ---------------------------------------------------------------- FreeLLMAPI (v1.21)
+class FreeLLMAPIClient(GroqClient):
+    """FreeLLMAPI (github.com/tashfeenahmed/freellmapi): a router you run yourself that stacks the free tiers of many
+    providers behind one OpenAI-compatible /v1. Same wire format as Groq; the differences are the error texts and that
+    the model behind a request can be any provider's, so structured output falls back to plain JSON mode."""
+
+    LABEL = "FreeLLMAPI"
+
+    def __init__(self, api_key: str, model: str, base_url: str, transport=None) -> None:
+        super().__init__(api_key, model, base_url, transport, reasoning_effort="")
+        self._base_url = base_url
+
+    def _unreachable(self, e: Exception) -> LLMError:
+        return LLMError(f"Could not reach FreeLLMAPI at {self._base_url} ({type(e).__name__}). Is it running?", 503)
+
+    def _error(self, status: int, body: str) -> LLMError:
+        if status == 429:
+            return _rate_limit_error(body, "FreeLLMAPI")
+        if status == 413:
+            return LLMError("The request is too large for the model FreeLLMAPI picked. Ask for something smaller.", 413,
+                            retryable=False)
+        if status in (401, 403):
+            return LLMError("FreeLLMAPI rejected the key. Check FREELLMAPI_API_KEY in .env (the unified key from "
+                            "FreeLLMAPI's Keys page).", 502)
+        if status in (400, 404, 422):
+            return LLMError("FreeLLMAPI couldn't serve that request. Check FREELLMAPI_MODEL in .env, and that its Keys "
+                            "page has a key for a provider that serves the model.", 502)
+        if status >= 500:
+            return LLMError(f"FreeLLMAPI or its provider failed ({status}). Try again shortly.", 503)
+        return LLMError(f"FreeLLMAPI error ({status}).", 502)
+
+    def generate_json(self, prompt: str, schema: dict, system: str = "") -> dict:
+        """Strict JSON-schema output first; if the routed model can't do that, plain JSON mode with the schema in the
+        prompt (verified on Groq: Qwen3.8 refuses strict schemas but answers JSON mode fine)."""
+        import json
+
+        import httpx
+
+        last: LLMError | None = None
+        for strict in (True, False):
+            sys_msg = system if strict else (
+                (system + "\n\n" if system else "") + "Reply with ONLY one JSON object that matches this JSON Schema, "
+                "no prose, no code fence:\n" + json.dumps(schema))
+            msgs = ([{"role": "system", "content": sys_msg}] if sys_msg else []) + [{"role": "user", "content": prompt}]
+            fmt = ({"type": "json_schema", "json_schema": {"name": "result", "schema": schema, "strict": True}}
+                   if strict else {"type": "json_object"})
+            try:
+                r = self._http.post("/chat/completions", json={"model": self._model, "messages": msgs,
+                                                               "response_format": fmt})
+            except httpx.HTTPError as e:
+                raise self._unreachable(e) from None
+            if r.status_code != 200:
+                err = self._error(r.status_code, r.text[:2000])
+                if err.status in (429, 503) or r.status_code in (401, 403, 413, 429):
+                    raise err  # a different JSON mode won't fix quota, connectivity or a bad key
+                last = err
+                continue
+            try:
+                content = r.json()["choices"][0]["message"].get("content") or ""
+                return _parse_json(content)
+            except (ValueError, KeyError, IndexError, TypeError):
+                last = LLMError("The model returned no response.", 502, retryable=False)
+            except LLMError as e:  # not valid JSON in this mode
+                last = e
+        raise last  # type: ignore[misc]
+
+
+class FallbackLLM:
+    """The primary model, with a backup for when the primary is down, rate-limited or can't serve the request. A bad
+    key (401/403) is NOT hidden, and an oversized request (413) goes back to the agent, which shrinks it. Every
+    fallback is logged, so the Activity log shows when the backup answered."""
+
+    def __init__(self, primary: LLMClient, backup: LLMClient, logger=None, names: tuple[str, str] = ("primary", "backup")) -> None:
+        self.primary, self.backup, self.logger, self.names = primary, backup, logger, names
+
+    def _call(self, method: str, *args):
+        try:
+            return getattr(self.primary, method)(*args)
+        except LLMError as e:
+            if e.status in (401, 403, 413):
+                raise
+            if self.logger:
+                self.logger.log("llm_fallback", f"{self.names[0]} failed ({e.status}); {self.names[1]} answered instead",
+                                status=e.status, primary=self.names[0], backup=self.names[1])
+            return getattr(self.backup, method)(*args)
+
+    def generate(self, messages: list[dict], tools: list[dict], system: str) -> LLMResponse:
+        return self._call("generate", messages, tools, system)
+
+    def generate_json(self, prompt: str, schema: dict, system: str = "") -> dict:
+        return self._call("generate_json", prompt, schema, system)
+
+
+def _groq(settings, model: str) -> GroqClient:
+    return GroqClient(settings.groq_api_key, model, reasoning_effort=settings.groq_reasoning_effort)
+
+
+def make_llm(settings, model: str | None = None, logger=None) -> LLMClient | None:
     """The chat/agent client for the configured provider (optionally a different model), or None if not configured."""
     if not settings.llm_configured:
         return None
+    if settings.jarvis_llm_provider == "local":
+        from .local_llm import OllamaClient
+
+        return OllamaClient(settings.local_base_url, model or settings.local_model, settings.local_num_ctx,
+                            settings.local_num_predict, settings.local_keep_alive, logger=logger)
+    if settings.jarvis_llm_provider == "freellmapi":
+        primary = FreeLLMAPIClient(settings.freellmapi_api_key, model or settings.freellmapi_model,
+                                   settings.freellmapi_base_url)
+        if model is None and settings.freellmapi_fallback_to_groq and settings.groq_api_key and settings.groq_model:
+            return FallbackLLM(primary, _groq(settings, settings.groq_model), logger, ("FreeLLMAPI", "Groq"))
+        return primary
     if settings.jarvis_llm_provider == "groq":
-        return GroqClient(settings.groq_api_key, model or settings.groq_model,
-                          reasoning_effort=settings.groq_reasoning_effort)
+        return _groq(settings, model or settings.groq_model)
     return GeminiClient(settings.gemini_api_key, model or settings.gemini_model)
+
+
+def make_check_llms(settings, logger=None) -> tuple[LLMClient | None, LLMClient | None, tuple[str, str, str]]:
+    """The verifier and finalizer for think -> verify -> finalize (v1.20), plus the three model names for the note
+    under a reply. They must be a different model from the thinker, and never get tools."""
+    thinker = settings.llm_model
+    if settings.jarvis_llm_provider == "groq":
+        v, f = settings.groq_verifier_model, settings.groq_finalizer_model
+        return make_llm(settings, v), make_llm(settings, f), (thinker, v, f)
+    if settings.jarvis_llm_provider == "freellmapi":
+        if settings.groq_api_key:  # a different provider and family; Groq is set up anyway (voice, Prompt Guard)
+            v, f = settings.groq_verifier_model, settings.groq_finalizer_model
+            return _groq(settings, v), _groq(settings, f), (thinker, v, f)
+        v, f = settings.freellmapi_verifier_model, settings.freellmapi_finalizer_model
+        return make_llm(settings, v), make_llm(settings, f), (thinker, v, f)
+    llm = make_llm(settings)
+    return llm, llm, (thinker, thinker, thinker)
+

@@ -51,6 +51,7 @@ afterEach(() => vi.unstubAllGlobals());
 it("lists chats, switches, and keeps two chats thinking at the same time", async () => {
   const { chats, json } = serve();
   render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Chat" })); // the sidebar's Chat section
   const sidebar = (await screen.findAllByRole("navigation", { name: "Chats" }))[0];
   expect(await within(sidebar).findByText("DBMS quiz prep")).toBeInTheDocument();
 
@@ -79,6 +80,7 @@ it("lists chats, switches, and keeps two chats thinking at the same time", async
 it("starts a new chat", async () => {
   serve();
   render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Chat" })); // the sidebar's Chat section
   const sidebar = (await screen.findAllByRole("navigation", { name: "Chats" }))[0];
   await userEvent.click(within(sidebar).getByRole("button", { name: "+ New chat" }));
   await waitFor(() => expect(localStorage.getItem("jarvis_chat")).toBe("new001"));

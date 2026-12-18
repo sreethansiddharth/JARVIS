@@ -220,7 +220,9 @@ def test_system_prompt_and_only_read_tools_offered(settings):
                                           "add_reminder", "list_reminders", "cancel_reminder",  # v1.13
                                           "list_pending_approvals", "plan_checkin",  # v1.14
                                           "study_list_documents", "study_ask", "study_quiz", "study_quiz_answer",
-                                          "study_ingest", "study_delete"}  # v1.16
+                                          "study_ingest", "study_delete",  # v1.16
+                                          "ai_radar_updates", "propose_jarvis_upgrade",  # v1.19; build/merge are internal
+                                          "list_pc_actions", "open_app", "open_website", "open_folder"}  # v1.23
     assert "JARVIS" in system and "never claim" in system.lower()
 
 

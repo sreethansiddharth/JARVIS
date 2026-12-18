@@ -189,12 +189,24 @@ export interface ActivityEntry {
   message: string;
   data: Record<string, unknown>;
 }
+/** v1.20 think -> verify -> finalize: one model drafts, a second checks, a third writes the final answer. */
+export interface AnswerReview {
+  status: "verified" | "fixed" | "unchecked";
+  verdict?: "correct" | "minor_issues" | "wrong";
+  issues?: { problem: string; fix: string }[];
+  confidence?: number;
+  reason?: string;
+  thinker?: string;
+  verifier?: string;
+  finalizer?: string;
+}
 export interface ChatMessage {
   id?: string;
   role: "user" | "assistant" | "event";
   content: string;
   created_at?: string;
   tool_calls?: ToolCallInfo[];
+  review?: AnswerReview | null; // v1.20: what the verifier model found
 }
 export interface ToolCallInfo {
   name: string;
@@ -215,6 +227,45 @@ export interface VoiceStatus {
   max_seconds: number;
   wake_word: { enabled: boolean; running: boolean; error: string | null; model?: string };
 }
+// v1.19 dashboard tiles and the AI Radar
+export interface SystemStats {
+  cpu: number | null;
+  memory: number | null;
+  gpu: string | null;
+  network: number | null; // KB/s
+  model: string | null;
+  provider: string;
+  agents: { name: string; state: string; detail?: string | null }[];
+}
+export interface RadarItem {
+  id: string;
+  url: string;
+  source: string;
+  title: string;
+  published: string;
+  created_at: string;
+  relevant: boolean;
+  fit: number;
+  gist: string;
+  for_jarvis: string;
+  effort: string;
+  risk: string;
+  brief: string;
+  suspicious: boolean;
+  status: "new" | "dismissed" | "proposed" | "building" | "testing" | "ready" | "merged" | "discarded" | "failed";
+  diffstat: string | null;
+  report: string | null;
+  error: string | null;
+}
+export interface RadarInfo {
+  scanning: boolean;
+  last_scan: string | null;
+  last_error: string | null;
+  can_build: boolean;
+  llm: boolean;
+  items: RadarItem[];
+}
+
 export interface StatusInfo {
   status: string;
   version: string;
@@ -374,6 +425,12 @@ export const api = {
   reminders: () => request<{ reminders: Reminder[] }>("/api/reminders"),
   checkinsDue: () => request<{ asked: { id: string; about: string; text: string }[] }>("/api/checkins/due", { method: "POST" }),
   cancelReminder: (id: string) => request<{ reminder: Reminder }>(`/api/reminders/${id}/cancel`, { method: "POST" }),
+  system: () => request<SystemStats>("/api/system"),
+  radar: () => request<RadarInfo>("/api/radar"),
+  radarScan: () => request<{ fetched: number; added: number; worth_it: number }>("/api/radar/scan", { method: "POST" }),
+  radarPropose: (id: string) => request<{ ok?: boolean; status?: string; error?: string }>(`/api/radar/${id}/propose`, { method: "POST" }),
+  radarDismiss: (id: string) => request<RadarItem>(`/api/radar/${id}/dismiss`, { method: "POST" }),
+  radarDiscard: (id: string) => request<RadarItem>(`/api/radar/${id}/discard`, { method: "POST" }),
   rateReply: (conversation_id: string, reply: string, rating: 1 | -1, comment = "") =>
     request<{ ok: boolean }>("/api/chat/feedback", { method: "POST", body: JSON.stringify({ conversation_id, reply, rating, comment }) }),
   feedback: () => request<{ up: number; down: number; notes: string[] }>("/api/feedback"),
@@ -381,7 +438,7 @@ export const api = {
   history: (conversation_id = "main") =>
     request<{ messages: ChatMessage[] }>(`/api/chat/history?limit=100&conversation_id=${encodeURIComponent(conversation_id)}`),
   chat: (message: string, input: "text" | "voice" | "conversation" = "text", conversation_id = "main", heard_while_speaking = false) =>
-    request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean; cards?: { id: string; content: string }[] }>("/api/chat", {
+    request<{ reply: string; reply_id: string; tool_calls: ToolCallInfo[]; hit_limit: boolean; cards?: { id: string; content: string }[]; review?: AnswerReview | null }>("/api/chat", {
       method: "POST",
       body: JSON.stringify({ message, input, conversation_id, ...(heard_while_speaking ? { heard_while_speaking } : {}) }),
     }),

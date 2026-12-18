@@ -328,3 +328,14 @@ def test_wake_without_a_local_dashboard_greets_on_the_pc(settings):
         holder["fire"]()
     assert len(spoken) == 1 and spoken[0].endswith("Opening your dashboard.") and ", sir" in spoken[0]
     assert opened == ["http://127.0.0.1:5000/"]
+
+
+def test_gemini_chat_still_uses_groq_whisper_for_voice_when_a_groq_key_is_set(settings):
+    """Gemini audio transcription took 56-69 s for a 3 s clip (2026-12-12); Whisper on Groq took 1.8 s."""
+    from backend.voice.stt import GeminiTranscriber, GroqTranscriber, make_transcriber
+
+    settings.jarvis_llm_provider, settings.gemini_model = "gemini", "gemini-x"
+    settings.groq_api_key = ""
+    assert isinstance(make_transcriber(settings), GeminiTranscriber)  # no Groq key: Gemini as before
+    settings.groq_api_key = "gsk_fake_key_for_tests"
+    assert isinstance(make_transcriber(settings), GroqTranscriber)

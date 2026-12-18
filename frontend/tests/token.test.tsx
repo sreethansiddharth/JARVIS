@@ -81,7 +81,7 @@ describe("App auth state", () => {
       },
     );
     render(<App />);
-    await screen.findByText("JARVIS");
+    await screen.findAllByText("JARVIS");
     window.dispatchEvent(new Event("jarvis:unauthorized"));
     expect(await screen.findByLabelText("Access token")).toBeInTheDocument();
     expect(getToken()).toBeNull();

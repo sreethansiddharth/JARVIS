@@ -70,9 +70,10 @@ def chat(body: ChatIn, request: Request):
                                        "origin": "card", "conversation_id": cid})
     reply_id = uuid.uuid4().hex
     request.app.state.hub.publish({"type": "chat", "role": "assistant", "id": reply_id, "content": result.reply,
-                                   "tool_calls": result.tool_calls, "origin": "chat", "conversation_id": cid})
+                                   "tool_calls": result.tool_calls, "origin": "chat", "conversation_id": cid,
+                                   "review": result.review})
     return {"reply": result.reply, "reply_id": reply_id, "tool_calls": result.tool_calls, "hit_limit": result.hit_limit,
-            "conversation_id": cid, "cards": cards}
+            "conversation_id": cid, "cards": cards, "review": result.review}
 
 
 def _spoken_reply(request: Request, agent, message: str, spoken: dict, cid: str) -> dict:

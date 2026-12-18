@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ...core.approvals import ApprovalError
+from ...tools.pc_actions import LOCAL_ONLY_TOOLS
 from ..ratelimit import approvals_rate_limit
+from ..security import client_ip, is_loopback
 
 router = APIRouter()
 
@@ -33,6 +35,19 @@ def _decide(request: Request, fn, *args):
     return out
 
 
+def _require_laptop(request: Request, ids: list[str]) -> None:
+    """v1.23: cards that open things on this PC can only be approved from the laptop itself (not via the phone link)."""
+    ip = client_ip(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+    if is_loopback(ip):
+        return
+    for action_id in ids:
+        tool = _decide(request, _svc(request).get, action_id).get("tool")  # errors fail closed, like the rest
+        if tool in LOCAL_ONLY_TOOLS:
+            request.app.state.logger.log("approval_refused", "PC action approval refused: not from the laptop",
+                                         id=action_id, tool=tool, address=ip)
+            raise HTTPException(403, "This one can only be approved on the laptop itself.")
+
+
 def _tell_model(request: Request, records: list[dict]) -> dict:
     """Report the decision to the model; broadcast its reply. Returns the fields added to the HTTP response."""
     agent = request.app.state.agent
@@ -55,6 +70,7 @@ def list_approvals(request: Request, status: str | None = "pending"):
 
 @router.post("/approvals/batch/approve", dependencies=[Depends(approvals_rate_limit)])
 def approve_batch(body: BatchIn, request: Request):
+    _require_laptop(request, body.ids)
     records = _decide(request, _svc(request).approve_batch, body.ids)
     return {"approvals": records, **_tell_model(request, records)}
 
@@ -66,6 +82,7 @@ def get_approval(action_id: str, request: Request):
 
 @router.post("/approvals/{action_id}/approve", dependencies=[Depends(approvals_rate_limit)])
 def approve(action_id: str, request: Request, body: ApproveIn | None = None):
+    _require_laptop(request, [action_id])
     record = _decide(request, _svc(request).approve, action_id, body.confirm_name if body else None,
                      bool(body and body.confirm_content))
     return {"approval": record, **_tell_model(request, [record])}

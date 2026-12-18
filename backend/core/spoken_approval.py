@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import time
 
+from ..tools.pc_actions import LOCAL_ONLY_TOOLS
 from .approvals import ApprovalError
 
 CONFIRM_SECONDS = 120
@@ -92,6 +93,9 @@ class SpokenApprovals:
         if a.get("requires_confirmation"):
             return {"reply": f"That one deletes something, so it has to be approved on screen: type "
                              f"\"{a.get('confirm_target')}\" on its card and tap Approve.", "records": []}
+        if a.get("tool") in LOCAL_ONLY_TOOLS:
+            return {"reply": "That one opens something on this PC, so it has to be approved on the laptop screen: "
+                             "tap Approve on its card there.", "records": []}
         if a.get("influenced"):
             return {"reply": "That one was proposed after I read outside content and it would send data out, so please "
                              "check the exact content on its card and approve it there.", "records": []}
